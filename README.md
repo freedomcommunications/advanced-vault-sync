@@ -8,17 +8,24 @@ Self-hosted, end-to-end encrypted sync for Obsidian. A plugin on each desktop an
 
 ## Install the server (Ubuntu Server)
 
-The repo is private, so you need a GitHub token to download it: github.com → Settings → Developer settings → Fine-grained tokens → access to only this repo, permission **Contents: Read-only**.
-
-On the Ubuntu server, paste this and enter the token when asked:
+You run this once. On the Ubuntu server:
 
 ```bash
-read -rsp "GitHub token: " T; echo; curl -fsSL -H "Authorization: Bearer $T" -H "Accept: application/vnd.github.raw" https://api.github.com/repos/freedomcommunications/advanced-vault-sync/contents/installer/install.sh -o install.sh && sudo AVS_GITHUB_TOKEN="$T" bash install.sh
+curl -fsSL https://github.com/freedomcommunications/advanced-vault-sync/releases/latest/download/install.sh | sudo bash
 ```
 
-The installer asks for the port, the data folder and which network may connect, downloads the latest release (checking its checksum), sets up the `avs` service user, the systemd service and the ufw firewall rule, then asks you to create the first admin. At the end it prints the web page address and the server's key fingerprint.
+The installer asks for the port, the data folder and which network may connect. It then:
+- downloads the latest release and checks it against its checksum
+- sets up the `avs` service user, the systemd service, the updater and the ufw firewall rule
+- asks you to create the first admin
 
-Run it again any time to upgrade; your settings and data are kept. Later upgrades can also be done from the web page (**Updates**).
+At the end it prints the web page address and the server's key fingerprint.
+
+## Updating
+
+Everything after the first install is done from the web page: **Updates → Install**. The server checks GitHub twice a day and shows a **new** badge when a release is out.
+
+When you press Install, the server hands the version to a small updater that runs with full permissions (installed by the first install). The updater downloads that release's `install.sh`, checks it against the release's `checksums.txt`, and runs it unattended. So every update applies the same complete setup as a fresh install: the server program, the service file, the updater itself, and anything a future version needs. The page shows the updater's log afterwards. Devices then pick up the matching plugin version on their own.
 
 Admin commands on the server:
 
@@ -26,6 +33,7 @@ Admin commands on the server:
 avs-server fingerprint                  # show the master key fingerprint
 avs-server reset-password -user dylan   # reset a password
 journalctl -u advanced-vault-sync -f    # watch the logs
+cat /var/log/advanced-vault-sync/update.log   # last update
 ```
 
 ## Set up a vault

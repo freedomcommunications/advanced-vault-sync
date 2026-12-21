@@ -16,9 +16,17 @@
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <button name="action" value="install">Install {{.D.Rel.TagName}} and restart</button>
     </form>
+    {{if not .D.Updater}}<p class="muted small">This server was installed without the updater, so Install swaps the program file only. Running the install command once more adds the updater.</p>{{end}}
     {{else}}<p>This server is up to date.</p>{{end}}
   {{end}}
+  <p class="muted small">The server checks GitHub for new releases twice a day by itself.</p>
 </section>
+{{if .D.Log}}
+<section class="card">
+  <h2>Last update</h2>
+  <pre class="notes">{{.D.Log}}</pre>
+</section>
+{{end}}
 <section class="card">
   <h2>Plugin</h2>
   <p>Each server release carries the matching Obsidian plugin. After a server update, devices see the new plugin version and update themselves.</p>

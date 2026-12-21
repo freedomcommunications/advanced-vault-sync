@@ -136,11 +136,12 @@ type pageData struct {
 	Err     string
 	Version string
 	Pending int
+	Update  bool
 	D       any
 }
 
 func (w *webUI) render(rw http.ResponseWriter, r *http.Request, cu ctxUser, page, title string, d any) {
-	pd := pageData{Title: title, Page: page, Msg: r.URL.Query().Get("msg"), Err: r.URL.Query().Get("err"), Version: Version, D: d}
+	pd := pageData{Title: title, Page: page, Msg: r.URL.Query().Get("msg"), Err: r.URL.Query().Get("err"), Version: Version, Update: updateAvailable(), D: d}
 	if cu.User != nil {
 		pd.User = cu.User
 		pd.CSRF = cu.Sess.CSRF

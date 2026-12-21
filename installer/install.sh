@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 # Advanced Vault Sync Server — one-command installer for Ubuntu Server.
-# Asks for everything it needs. Safe to run again: it upgrades and keeps your data.
+#
+#   curl -fsSL https://github.com/freedomcommunications/advanced-vault-sync/releases/latest/download/install.sh | sudo bash
+#
+# Asks for everything it needs. Run it once; after that every update is done from
+# the web page (Updates → Install), which runs this same script unattended.
+# Safe to run again by hand too: it upgrades and keeps your settings and data.
 set -euo pipefail
 
 REPO="${AVS_REPO:-freedomcommunications/advanced-vault-sync}"
 APP_DIR=/opt/advanced-vault-sync
+LIB_DIR=/usr/local/lib/advanced-vault-sync
 CONF_DIR=/etc/advanced-vault-sync
 CONF="$CONF_DIR/config.json"
 SERVICE=advanced-vault-sync
 SVC_USER=avs
+UNATTENDED="${AVS_UNATTENDED:-0}" # set by the web-page updater
+WANT_TAG="${AVS_TAG:-}"           # empty = latest release
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 say()  { printf '  %s\n' "$*"; }
-die()  { printf '\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+die()  { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 # read from the keyboard even when this script is piped into bash
 ask() { # ask VAR "Question" "default"
@@ -29,7 +37,7 @@ ask_secret() {
 	printf -v "$1" '%s' "$__v"
 }
 
-[ "$(id -u)" -eq 0 ] || die "run this with sudo:  sudo bash install.sh"
+[ "$(id -u)" -eq 0 ] || die "run this with sudo"
 command -v systemctl >/dev/null || die "this installer needs systemd (Ubuntu Server has it)"
 
 case "$(uname -m)" in
@@ -38,42 +46,45 @@ case "$(uname -m)" in
 	*) die "unsupported CPU: $(uname -m)" ;;
 esac
 
-bold "Advanced Vault Sync Server installer"
-echo
-
-say "Installing the tools the installer needs (curl, jq)…"
-apt-get update -qq >/dev/null
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq ca-certificates >/dev/null
-
 UPGRADE=0
 [ -f "$CONF" ] && UPGRADE=1
+[ "$UNATTENDED" = 1 ] && [ "$UPGRADE" = 0 ] && die "unattended mode is only for upgrades"
 
-# ---------- GitHub access ----------
+bold "Advanced Vault Sync Server installer"
+
+if ! command -v curl >/dev/null || ! command -v jq >/dev/null; then
+	say "Installing curl and jq…"
+	apt-get update -qq >/dev/null
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq ca-certificates >/dev/null
+fi
+
+# ---------- find the release ----------
 TOKEN="${AVS_GITHUB_TOKEN:-}"
-api() { # api URL [accept]
-	local h=(-H "Accept: ${2:-application/vnd.github+json}" -H "User-Agent: avs-installer")
-	[ -n "$TOKEN" ] && h+=(-H "Authorization: Bearer $TOKEN")
-	curl -fsSL "${h[@]}" "$1"
-}
 if [ -z "$TOKEN" ] && [ "$UPGRADE" = 1 ]; then
 	TOKEN="$(jq -r '.github_token // empty' "$CONF" 2>/dev/null || true)"
 fi
-if ! REL="$(api "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null)"; then
-	echo
-	say "The repo $REPO is private, so the installer needs a GitHub token to download it."
-	say "Make one at github.com → Settings → Developer settings → Fine-grained tokens,"
-	say "with access to only this repo and the permission Contents: Read-only."
+api() { # api URL [accept]
+	local h=(-H "Accept: ${2:-application/vnd.github+json}" -H "User-Agent: avs-installer")
+	[ -n "$TOKEN" ] && h+=(-H "Authorization: Bearer $TOKEN")
+	curl -fsSL --retry 3 "${h[@]}" "$1"
+}
+if [ -n "$WANT_TAG" ]; then REL_URL="https://api.github.com/repos/$REPO/releases/tags/$WANT_TAG"
+else REL_URL="https://api.github.com/repos/$REPO/releases/latest"; fi
+if ! REL="$(api "$REL_URL" 2>/dev/null)"; then
+	[ "$UNATTENDED" = 1 ] && die "couldn't read release ${WANT_TAG:-latest} from $REPO"
+	say "Couldn't read releases from $REPO. If the repo is private, enter a GitHub token"
+	say "with read-only Contents access to it (or press Enter to stop)."
 	ask_secret TOKEN "GitHub token"
-	REL="$(api "https://api.github.com/repos/$REPO/releases/latest")" || die "couldn't read releases from $REPO with that token"
+	[ -n "$TOKEN" ] || die "no release to install"
+	REL="$(api "$REL_URL")" || die "couldn't read releases from $REPO with that token"
 fi
 TAG="$(jq -r .tag_name <<<"$REL")"
-say "Latest release: $TAG"
+say "Release: $TAG"
 
-# ---------- questions ----------
+# ---------- questions (first install only) ----------
 port_free() { ! ss -ltnH "( sport = :$1 )" 2>/dev/null | grep -q .; }
 if [ "$UPGRADE" = 1 ]; then
 	say "Existing install found — upgrading and keeping your settings and data."
-	PORT="$(jq -r '.listen' "$CONF" | sed 's/.*://')"
 	DATA="$(jq -r '.data_dir' "$CONF")"
 else
 	echo
@@ -91,7 +102,6 @@ else
 fi
 
 # ---------- download and verify ----------
-echo
 say "Downloading avs-server-linux-$ARCH…"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -103,16 +113,14 @@ api "$BIN_URL" application/octet-stream >"$TMP/avs-server"
 api "$SUM_URL" application/octet-stream >"$TMP/checksums.txt"
 WANT="$(awk -v n="avs-server-linux-$ARCH" '$2==n || $2=="*"n {print $1}' "$TMP/checksums.txt")"
 GOT="$(sha256sum "$TMP/avs-server" | awk '{print $1}')"
-[ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "the download doesn't match its checksum; nothing was installed"
+[ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "the download doesn't match its checksum; nothing was changed"
 say "Checksum OK."
 
 # ---------- install ----------
 id "$SVC_USER" >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SVC_USER"
 install -d -m 755 -o "$SVC_USER" -g "$SVC_USER" "$APP_DIR"
 install -d -m 750 -o root -g "$SVC_USER" "$CONF_DIR"
-systemctl stop "$SERVICE" 2>/dev/null || true
-install -m 755 -o "$SVC_USER" -g "$SVC_USER" "$TMP/avs-server" "$APP_DIR/avs-server"
-
+install -d -m 755 -o root -g root "$LIB_DIR"
 if [ "$UPGRADE" = 0 ]; then
 	install -d -m 700 -o "$SVC_USER" -g "$SVC_USER" "$DATA"
 	jq -n --arg listen ":$PORT" --arg data "$DATA" --arg tok "$TOKEN" \
@@ -120,6 +128,10 @@ if [ "$UPGRADE" = 0 ]; then
 	chown root:"$SVC_USER" "$CONF"
 	chmod 640 "$CONF"
 fi
+
+systemctl stop "$SERVICE" 2>/dev/null || true
+install -m 755 -o "$SVC_USER" -g "$SVC_USER" "$TMP/avs-server" "$APP_DIR/avs-server"
+rm -f "$APP_DIR/avs-server.old" "$APP_DIR/avs-server.new"
 
 # command wrapper so admin commands run as the service user
 cat >/usr/local/bin/avs-server <<EOF
@@ -147,11 +159,78 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=$APP_DIR $DATA
-ReadOnlyPaths=$CONF_DIR
+ReadOnlyPaths=$CONF_DIR $LIB_DIR
 
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# ---------- updater: lets the web page run this installer for a new release ----------
+# The server (running as '$SVC_USER') only drops the wanted version into
+# $DATA/update-request. This root-owned script checks the request, downloads that
+# release's install.sh, verifies it against the release's checksums.txt and runs it.
+install -d -m 750 -o root -g "$SVC_USER" /var/log/advanced-vault-sync
+# written to a new file and moved, so a running copy of update.sh is never changed under it
+cat >"$LIB_DIR/update.sh.new" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+REPO="$REPO"
+CONF="$CONF"
+REQ="$DATA/update-request"
+LOG=/var/log/advanced-vault-sync/update.log
+[ -e "\$REQ" ] || [ -L "\$REQ" ] || exit 0
+# the request file is written by the service user: accept only a small regular file it owns
+if [ -L "\$REQ" ] || [ ! -f "\$REQ" ] || [ "\$(stat -c %U "\$REQ")" != "$SVC_USER" ] || [ "\$(stat -c %s "\$REQ")" -gt 64 ]; then
+	rm -f "\$REQ"; exit 1
+fi
+TAG="\$(head -c 64 "\$REQ" | tr -d '\r\n\t ')"
+rm -f "\$REQ"
+exec >"\$LOG" 2>&1
+chgrp $SVC_USER "\$LOG"; chmod 640 "\$LOG"
+if ! [[ "\$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?\$ ]]; then echo "FAILED: refused a badly formed version name"; exit 1; fi
+echo "\$(date '+%Y-%m-%d %H:%M:%S') updating to \$TAG"
+TOKEN="\$(jq -r '.github_token // empty' "\$CONF" 2>/dev/null || true)"
+api() { local h=(-H "Accept: \${2:-application/vnd.github+json}" -H "User-Agent: avs-updater"); [ -n "\$TOKEN" ] && h+=(-H "Authorization: Bearer \$TOKEN"); curl -fsSL --retry 3 "\${h[@]}" "\$1"; }
+T="\$(mktemp -d)"; trap 'rm -rf "\$T"' EXIT
+REL="\$(api "https://api.github.com/repos/\$REPO/releases/tags/\$TAG")" || { echo "FAILED: release \$TAG not found"; exit 1; }
+url() { jq -r --arg n "\$1" '.assets[] | select(.name==\$n) | .url' <<<"\$REL"; }
+api "\$(url install.sh)" application/octet-stream >"\$T/install.sh" || { echo "FAILED: couldn't download install.sh"; exit 1; }
+api "\$(url checksums.txt)" application/octet-stream >"\$T/checksums.txt" || { echo "FAILED: couldn't download checksums.txt"; exit 1; }
+WANT="\$(awk '\$2=="install.sh" || \$2=="*install.sh" {print \$1}' "\$T/checksums.txt")"
+GOT="\$(sha256sum "\$T/install.sh" | awk '{print \$1}')"
+if [ -z "\$WANT" ] || [ "\$WANT" != "\$GOT" ]; then echo "FAILED: install.sh doesn't match its checksum"; exit 1; fi
+if AVS_UNATTENDED=1 AVS_TAG="\$TAG" AVS_REPO="\$REPO" bash "\$T/install.sh"; then
+	echo "\$(date '+%Y-%m-%d %H:%M:%S') DONE: now running \$TAG"
+else
+	echo "FAILED: the installer stopped with an error (see above)"
+	systemctl start $SERVICE || true
+	exit 1
+fi
+EOF
+chmod 755 "$LIB_DIR/update.sh.new"
+mv -f "$LIB_DIR/update.sh.new" "$LIB_DIR/update.sh"
+
+cat >/etc/systemd/system/$SERVICE-updater.path <<EOF
+[Unit]
+Description=Watch for update requests from the Advanced Vault Sync web page
+
+[Path]
+PathExists=$DATA/update-request
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat >/etc/systemd/system/$SERVICE-updater.service <<EOF
+[Unit]
+Description=Update Advanced Vault Sync Server to the version requested on its web page
+
+[Service]
+Type=oneshot
+TimeoutStartSec=15min
+ExecStart=$LIB_DIR/update.sh
+EOF
+
 systemctl daemon-reload
 
 # ---------- firewall ----------
@@ -170,16 +249,22 @@ if [ "$UPGRADE" = 0 ]; then
 	avs-server setup </dev/tty
 fi
 
-systemctl enable --now "$SERVICE" >/dev/null 2>&1
+systemctl enable "$SERVICE" "$SERVICE-updater.path" >/dev/null 2>&1
+systemctl restart "$SERVICE-updater.path"
+systemctl start "$SERVICE"
 sleep 1
 systemctl is-active --quiet "$SERVICE" || die "the service didn't start; see: journalctl -u $SERVICE -n 50"
 
+PORT_NOW="$(jq -r '.listen' "$CONF" | sed 's/.*://')"
 IP="$(hostname -I | awk '{print $1}')"
 echo
 bold "Done — Advanced Vault Sync Server $TAG is running."
-say "Web page:       http://$IP:$PORT"
+say "Web page:        http://$IP:$PORT_NOW"
 say "Key fingerprint: $(avs-server fingerprint)"
-echo
-say "Next: open the web page, create a vault, give your user access,"
-say "then install the plugin in Obsidian (Updates page → Download plugin)."
+if [ "$UPGRADE" = 0 ]; then
+	echo
+	say "From now on, update from the web page: Updates → Install."
+	say "Next: open the web page, create a vault, give your user access,"
+	say "then install the plugin in Obsidian (Updates → Download plugin)."
+fi
 say "Logs: journalctl -u $SERVICE -f"

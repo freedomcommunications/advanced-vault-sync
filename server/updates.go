@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -29,6 +30,62 @@ type ghRelease struct {
 	Body        string    `json:"body"`
 	PublishedAt time.Time `json:"published_at"`
 	Assets      []ghAsset `json:"assets"`
+}
+
+const (
+	updaterScript = "/usr/local/lib/advanced-vault-sync/update.sh"
+	updaterLog    = "/var/log/advanced-vault-sync/update.log"
+)
+
+func hasUpdater() bool {
+	_, err := os.Stat(updaterScript)
+	return err == nil
+}
+
+// updaterLogTail returns the last lines of the updater's log, if there is one.
+func updaterLogTail() string {
+	b, err := os.ReadFile(updaterLog)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > 40 {
+		lines = lines[len(lines)-40:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// requestUpdate asks the root updater (installed by install.sh) to run that
+// release's installer. The server itself only writes the version name.
+func (s *Server) requestUpdate(tag string) error {
+	if !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$`).MatchString(tag) {
+		return fmt.Errorf("release name %q isn't a version like v1.2.3", tag)
+	}
+	p := filepath.Join(s.cfg.DataDir, "update-request")
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(tag+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// autoCheck looks for a new release twice a day so the web page can show it.
+func (s *Server) autoCheck() {
+	time.Sleep(30 * time.Second)
+	for {
+		if rel, err := s.checkLatest(); err == nil {
+			updMu.Lock()
+			lastCheck, lastRel, lastErr = time.Now(), rel, ""
+			updMu.Unlock()
+		}
+		time.Sleep(12 * time.Hour)
+	}
+}
+
+func updateAvailable() bool {
+	updMu.Lock()
+	defer updMu.Unlock()
+	return lastRel != nil && lastRel.TagName != Version && Version != "dev"
 }
 
 var (
@@ -148,7 +205,8 @@ func (s *Server) updatesPage(rw http.ResponseWriter, r *http.Request, cu ctxUser
 	d := map[string]any{
 		"Current": Version, "Plugin": s.pluginVersion(), "Checked": lastCheck, "Rel": lastRel, "CheckErr": lastErr,
 		"Arch": runtime.GOARCH, "Installing": installing,
-		"Newer": lastRel != nil && lastRel.TagName != Version,
+		"Newer":   lastRel != nil && lastRel.TagName != Version,
+		"Updater": hasUpdater(), "Log": updaterLogTail(),
 	}
 	updMu.Unlock()
 	s.web.render(rw, r, cu, "updates", "Updates", d)
@@ -175,6 +233,17 @@ func (s *Server) updatesPost(rw http.ResponseWriter, r *http.Request, cu ctxUser
 			back(rw, r, "/updates", "", errors.New("check for updates first"))
 			return
 		}
+		if hasUpdater() {
+			updMu.Unlock()
+			if err := s.requestUpdate(rel.TagName); err != nil {
+				back(rw, r, "/updates", "", err)
+				return
+			}
+			s.st.Audit(cu.User.Username, "server.update", Version+" → "+rel.TagName+" (requested)")
+			back(rw, r, "/updates", "Update to "+rel.TagName+" started. The server restarts by itself in about a minute; then reload this page.", nil)
+			return
+		}
+		// no updater (a hand-made install): swap the binary in place instead
 		installing = true
 		updMu.Unlock()
 		err := s.installRelease(rel)

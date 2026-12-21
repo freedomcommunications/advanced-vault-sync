@@ -54,3 +54,4 @@ label.check{display:flex!important;gap:8px;align-items:center;font-weight:400}
 details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:6px}
 .danger-zone{margin-top:14px}
 pre.notes{white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:8px;max-height:280px;overflow:auto}
+.badge.new{background:var(--accent);color:var(--accent-ink)}

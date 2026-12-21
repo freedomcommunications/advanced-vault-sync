@@ -10,6 +10,7 @@ Read SPEC.md first. README.md has setup, release and test steps.
 - Plugin sync/crypto code uses only WebCrypto and Obsidian APIs — no Node modules — so v2 can run on Obsidian mobile.
 - Server uses only the Go standard library (single static binary).
 - Releases come from GitHub Actions on a `v*` tag. Don't add manual upload steps.
+- Updates from the web page run that release's `installer/install.sh` unattended (`AVS_UNATTENDED=1`, `AVS_TAG`) through the root updater. Any change to system setup (systemd units, folders, permissions, migrations) goes in install.sh and must be safe to run again on an existing install, without asking questions when unattended.
 
 ## Before finishing any change
 Run the end-to-end test (README → Develop). It must print `all passed`.

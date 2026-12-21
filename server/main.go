@@ -159,6 +159,7 @@ func (s *Server) serve() {
 		IdleTimeout:       120 * time.Second,
 	}
 	go s.background()
+	go s.autoCheck()
 	go func() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
