@@ -143,6 +143,13 @@ export async function trustedMasterKeys(chain: ChainLink[], pinned: string): Pro
 	return out;
 }
 
+/** Checks the server's escrow key is signed by a trusted master key. */
+export async function verifyEscrow(masterKeys: string[], pub: string, sig: string): Promise<boolean> {
+	if (!pub || !sig) return false;
+	for (const k of masterKeys) if (await verify(k, "avs-escrow\n" + pub, sig)) return true;
+	return false;
+}
+
 export function approvalMessage(deviceId: string, userId: string, signPub: string, ecdhPub: string): string {
 	return `avs-approve\n${deviceId}\n${userId}\n${signPub}\n${ecdhPub}`;
 }
@@ -328,7 +335,12 @@ export async function unwrapVaultKey(
 	masterKeys: string[] | null,
 ): Promise<Uint8Array> {
 	const w = JSON.parse(wrapJson) as WrapBlob;
-	if (masterKeys) {
+	if (masterKeys && w.by === "server") {
+		// handed over by the server from its key escrow: signed with its master key
+		if (!masterKeys.includes(w.by_sign_pub) || !(await verify(w.by_sign_pub, wrapSigMsg(vaultId, version, recipient, w), w.sig))) {
+			throw new Error("vault key from the server isn't signed by its master key");
+		}
+	} else if (masterKeys) {
 		const approved = await verifyApproval(masterKeys, {
 			device_id: w.by,
 			user_id: w.by_user,

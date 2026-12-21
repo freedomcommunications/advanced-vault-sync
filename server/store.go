@@ -91,6 +91,7 @@ type State struct {
 	Sessions map[string]*Session `json:"sessions"`
 	Settings Settings            `json:"settings"`
 	Audit    []AuditEntry        `json:"audit"`
+	Escrow   *Escrow             `json:"escrow,omitempty"`
 }
 
 // Change is one entry in a vault's change log. The server can't read EncPath or the blob.

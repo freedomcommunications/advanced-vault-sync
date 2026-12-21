@@ -394,6 +394,7 @@ func (s *Server) apiJoin(w http.ResponseWriter, r *http.Request) {
 		s.st.auditLocked(d.Name, "device.join", st.Vaults[id].Name)
 		return nil
 	})
+	go s.escrowSweep()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -431,17 +432,26 @@ func (s *Server) apiInit(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 400, "bad recovery_pub")
 		return
 	}
-	var self, rec bool
+	var self, rec, esc int
 	for _, wi := range req.Wraps {
 		if wi.Version != 1 || len(wi.Wrap) > 4096 {
 			apiErr(w, 400, "init wraps must be version 1")
 			return
 		}
-		self = self || wi.Recipient == dev.ID
-		rec = rec || wi.Recipient == "recovery"
+		switch wi.Recipient {
+		case dev.ID:
+			self++
+		case "recovery":
+			rec++
+		case "escrow":
+			esc++
+		default:
+			apiErr(w, 400, "init wraps go only to this device, the recovery key and the escrow")
+			return
+		}
 	}
-	if !self || !rec || len(req.Wraps) != 2 {
-		apiErr(w, 400, "init needs exactly a wrap for this device and one for the recovery key")
+	if self != 1 || rec != 1 || esc > 1 {
+		apiErr(w, 400, "init needs one wrap for this device and one for the recovery key")
 		return
 	}
 	err := s.st.Update(func(st *State) error {
@@ -484,9 +494,11 @@ func (s *Server) apiKeys(w http.ResponseWriter, r *http.Request) {
 			rec = append(rec, wr)
 		}
 	}
+	escPub, escSig := s.escrowPub()
 	writeJSON(w, 200, map[string]any{
 		"initialized": v.Initialized, "key_version": v.KeyVersion, "rotation_needed": v.RotationNeeded,
 		"recovery_pub": v.RecoveryPub, "wraps": mine, "recovery_wraps": rec,
+		"escrow_pub": escPub, "escrow_sig": escSig,
 	})
 }
 
@@ -533,20 +545,25 @@ func (s *Server) apiMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	var members []memberOut
 	var v Vault
-	recHas := []int{}
+	recHas, escHas := []int{}, []int{}
 	s.st.View(func(st *State) {
 		vv := st.Vaults[id]
 		v = *vv
 		members = membersLocked(st, vv)
 		for _, wr := range vv.Wraps {
-			if wr.Recipient == "recovery" {
+			switch wr.Recipient {
+			case "recovery":
 				recHas = append(recHas, wr.Version)
+			case "escrow":
+				escHas = append(escHas, wr.Version)
 			}
 		}
 	})
+	escPub, escSig := s.escrowPub()
 	writeJSON(w, 200, map[string]any{
 		"key_version": v.KeyVersion, "rotation_needed": v.RotationNeeded, "recovery_pub": v.RecoveryPub,
 		"recovery_has": recHas, "members": members, "master_chain": s.mk.Chain(),
+		"escrow_pub": escPub, "escrow_sig": escSig, "escrow_has": escHas,
 	})
 }
 
@@ -617,6 +634,9 @@ func (s *Server) apiPostKeys(w http.ResponseWriter, r *http.Request) {
 			if !got["recovery"] {
 				return errors.New("key roll is missing the recovery wrap")
 			}
+			if st.Escrow != nil && !got["escrow"] {
+				return errors.New("key roll is missing the escrow wrap")
+			}
 			v.KeyVersion = req.KeyVersion
 			v.RotationNeeded = false
 			s.st.auditLocked(dev.Name, "vault.key_roll", fmt.Sprintf("%s → key version %d", v.Name, v.KeyVersion))
@@ -627,7 +647,10 @@ func (s *Server) apiPostKeys(w http.ResponseWriter, r *http.Request) {
 			if wi.Version < 1 || wi.Version > v.KeyVersion || len(wi.Wrap) > 4096 {
 				return errors.New("bad wrap version")
 			}
-			if wi.Recipient != "recovery" && !members[wi.Recipient] {
+			if wi.Recipient == "escrow" && st.Escrow == nil {
+				continue
+			}
+			if wi.Recipient != "recovery" && wi.Recipient != "escrow" && !members[wi.Recipient] {
 				return fmt.Errorf("device %s isn't an approved member of this vault", wi.Recipient)
 			}
 			if wi.Recipient == "recovery" && wi.Version != req.KeyVersion {
@@ -649,6 +672,9 @@ func (s *Server) apiPostKeys(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		apiErr(w, 409, err.Error())
 		return
+	}
+	if added > 0 {
+		go s.escrowSweep()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "added": added})
 }

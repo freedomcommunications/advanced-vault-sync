@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -137,6 +138,7 @@ type pageData struct {
 	Version string
 	Pending int
 	Update  bool
+	Locked  bool
 	D       any
 }
 
@@ -145,6 +147,8 @@ func (w *webUI) render(rw http.ResponseWriter, r *http.Request, cu ctxUser, page
 	if cu.User != nil {
 		pd.User = cu.User
 		pd.CSRF = cu.Sess.CSRF
+		exists, unlocked, _, _ := w.s.escrowState()
+		pd.Locked = exists && !unlocked
 	}
 	w.s.st.View(func(st *State) {
 		for _, dv := range st.Devices {
@@ -160,6 +164,9 @@ func (w *webUI) render(rw http.ResponseWriter, r *http.Request, cu ctxUser, page
 }
 
 func back(rw http.ResponseWriter, r *http.Request, path, msg string, err error) {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		path = "/"
+	}
 	q := url.Values{}
 	if err != nil {
 		q.Set("err", err.Error())
@@ -205,6 +212,9 @@ func (w *webUI) loginPost(rw http.ResponseWriter, r *http.Request) {
 		w.s.st.Audit(name, "login.fail", ip)
 		back(rw, r, "/login", "", fmt.Errorf("wrong username or password, or not an admin"))
 		return
+	}
+	if err := w.s.unlockEscrow(u, pw); err != nil {
+		log.Printf("escrow unlock for %s: %v", u.Username, err)
 	}
 	se := &Session{Token: randToken(32), UserID: u.ID, CSRF: randToken(16), Expires: time.Now().Add(12 * time.Hour)}
 	w.s.st.Update(func(st *State) error {
@@ -377,6 +387,9 @@ func (w *webUI) usersPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 			}
 			u := &User{ID: newID(), Username: name, PwHash: hashPassword(pw), Role: role, Created: time.Now().UTC()}
 			st.Users[u.ID] = u
+			if role == "admin" {
+				w.s.sealForLocked(st, u.ID, pw)
+			}
 			w.s.st.auditLocked(actor, "user.create", name+" ("+role+")")
 			msg = "User " + name + " added."
 			return nil
@@ -399,6 +412,9 @@ func (w *webUI) usersPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 			}
 			flagUserVaultsLocked(st, u.ID)
 			u.Disabled = true
+			if st.Escrow != nil {
+				delete(st.Escrow.Seals, u.ID)
+			}
 			for k, se := range st.Sessions {
 				if se.UserID == u.ID {
 					delete(st.Sessions, k)
@@ -417,6 +433,9 @@ func (w *webUI) usersPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 				return fmt.Errorf("can't demote the last admin")
 			}
 			u.Role = role
+			if role == "user" && st.Escrow != nil {
+				delete(st.Escrow.Seals, u.ID)
+			}
 			msg = u.Username + " is now " + role + "."
 		case "reset":
 			pw := f.Get("password")
@@ -424,6 +443,9 @@ func (w *webUI) usersPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 				return fmt.Errorf("password must be at least 10 characters")
 			}
 			u.PwHash = hashPassword(pw)
+			if u.Role == "admin" {
+				w.s.sealForLocked(st, u.ID, pw)
+			}
 			for k, se := range st.Sessions {
 				if se.UserID == u.ID && se.Token != cu.Sess.Token {
 					delete(st.Sessions, k)
@@ -449,6 +471,9 @@ func (w *webUI) usersPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 				}
 			}
 			delete(st.Users, u.ID)
+			if st.Escrow != nil {
+				delete(st.Escrow.Seals, u.ID)
+			}
 			msg = u.Username + " deleted and their devices revoked."
 		default:
 			return fmt.Errorf("unknown action")
@@ -456,6 +481,7 @@ func (w *webUI) usersPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 		w.s.st.auditLocked(actor, "user."+act, u.Username)
 		return nil
 	})
+	go w.s.escrowSweep()
 	back(rw, r, "/users", msg, err)
 }
 
@@ -549,6 +575,7 @@ func (w *webUI) vaultsPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) 
 	if err == nil && deleteID != "" {
 		w.s.st.DeleteVaultData(deleteID)
 	}
+	go w.s.escrowSweep()
 	back(rw, r, "/vaults", msg, err)
 }
 
@@ -559,6 +586,7 @@ func (w *webUI) devicesPage(rw http.ResponseWriter, r *http.Request, cu ctxUser)
 }
 
 func (w *webUI) devicesPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
+	_, escUnlocked, _, _ := w.s.escrowState() // read before taking the state lock below
 	f := r.PostForm
 	act, id := f.Get("action"), f.Get("id")
 	actor := cu.User.Username
@@ -577,13 +605,16 @@ func (w *webUI) devicesPost(rw http.ResponseWriter, r *http.Request, cu ctxUser)
 			d.StatusReason = ""
 			d.ApprovalSig = w.s.mk.Sign(approvalMessage(d))
 			msg = d.Name + " approved."
+			if escUnlocked {
+				msg += " It gets the vault key from the server within a few seconds."
+			}
 		case "deny":
 			d.Status = "denied"
 			d.ApprovalSig = ""
 			msg = d.Name + " denied."
 		case "revoke":
 			w.s.revokeLocked(st, d, "revoked by "+actor)
-			msg = d.Name + " revoked. Its vault will get a new key on the next sync of another device."
+			msg = d.Name + " revoked. Its vault gets a new key."
 		case "rename":
 			n := strings.TrimSpace(f.Get("name"))
 			if n == "" || len(n) > 80 {
@@ -603,18 +634,39 @@ func (w *webUI) devicesPost(rw http.ResponseWriter, r *http.Request, cu ctxUser)
 		w.s.st.auditLocked(actor, "device."+act, d.Name)
 		return nil
 	})
+	go w.s.escrowSweep()
 	back(rw, r, "/devices", msg, err)
 }
 
 // ---- keys ----
 
 func (w *webUI) keysPage(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
+	exists, unlocked, by, since := w.s.escrowState()
 	w.render(rw, r, cu, "keys", "Keys", map[string]any{
 		"Pub": w.s.mk.Pub(), "Chain": w.s.mk.Chain(), "Vaults": w.vaultRows(),
+		"EscExists": exists, "EscUnlocked": unlocked, "EscBy": by, "EscSince": since,
 	})
 }
 
 func (w *webUI) keysPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
+	if r.PostForm.Get("action") == "unlock" {
+		var u User
+		w.s.st.View(func(st *State) { u = *st.Users[cu.User.ID] })
+		if !checkPassword(u.PwHash, r.PostForm.Get("password")) {
+			back(rw, r, r.PostForm.Get("back"), "", fmt.Errorf("wrong password"))
+			return
+		}
+		if err := w.s.unlockEscrow(&u, r.PostForm.Get("password")); err != nil {
+			back(rw, r, r.PostForm.Get("back"), "", err)
+			return
+		}
+		if _, ok, _, _ := w.s.escrowState(); !ok {
+			back(rw, r, r.PostForm.Get("back"), "", fmt.Errorf("your account has no key to the escrow yet; another admin has to sign in first"))
+			return
+		}
+		back(rw, r, r.PostForm.Get("back"), "Vault keys unlocked. New computers get their key as soon as you approve them.", nil)
+		return
+	}
 	if r.PostForm.Get("action") != "roll" {
 		back(rw, r, "/keys", "", fmt.Errorf("unknown action"))
 		return
@@ -630,6 +682,9 @@ func (w *webUI) keysPost(rw http.ResponseWriter, r *http.Request, cu ctxUser) {
 				d.ApprovalSig = w.s.mk.Sign(approvalMessage(d))
 				n++
 			}
+		}
+		if st.Escrow != nil {
+			st.Escrow.Sig = w.s.mk.Sign(escrowMessage(st.Escrow.Pub))
 		}
 		w.s.st.auditLocked(cu.User.Username, "master.roll", "new fingerprint "+fingerprint(w.s.mk.Pub()))
 		return nil

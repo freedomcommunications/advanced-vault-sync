@@ -156,6 +156,8 @@ export class Api {
 			recovery_pub: string;
 			wraps: WrapRec[];
 			recovery_wraps: WrapRec[];
+			escrow_pub: string;
+			escrow_sig: string;
 		}>("GET", `/api/v1/vaults/${vaultId}/keys`);
 	}
 
@@ -167,6 +169,9 @@ export class Api {
 			recovery_has: number[];
 			members: Member[];
 			master_chain: any[];
+			escrow_pub: string;
+			escrow_sig: string;
+			escrow_has: number[];
 		}>("GET", `/api/v1/vaults/${vaultId}/members`);
 	}
 

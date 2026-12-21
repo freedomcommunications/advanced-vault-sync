@@ -9,7 +9,7 @@
     <input name="name" placeholder="Vault name, e.g. Notes" required maxlength="80">
     <button name="action" value="create">Create vault</button>
   </form>
-  <p class="muted small">The first approved device that picks this vault sets up its key and shows a recovery key to save.</p>
+  <p class="muted small">The first approved device that picks this vault sets up its key and shows a recovery key to save. After that, every computer you approve gets the key from the server.</p>
 </section>
 
 {{range .D.Vaults}}

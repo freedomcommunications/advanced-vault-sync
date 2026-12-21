@@ -19,6 +19,7 @@ interface Settings {
 	maxFileMB: number;
 	paused: boolean;
 	autoUpdate: boolean;
+	updateRepo: string;
 }
 
 const DEFAULTS: Settings = {
@@ -34,6 +35,7 @@ const DEFAULTS: Settings = {
 	maxFileMB: 100,
 	paused: false,
 	autoUpdate: true,
+	updateRepo: "freedomcommunications/advanced-vault-sync",
 };
 
 interface StoredDevice {
@@ -130,6 +132,7 @@ export default class AdvancedVaultSync extends Plugin {
 	status: Status = { kind: "waiting", text: "Not set up" };
 	logLines: string[] = [];
 	private loopToken = 0;
+	private offered = "";
 	private settingsTab: SettingsTab | null = null;
 
 	async onload() {
@@ -179,6 +182,7 @@ export default class AdvancedVaultSync extends Plugin {
 		});
 		this.addCommand({ id: "show-conflicts", name: "Show conflict copies", callback: () => new ConflictsModal(this.app).open() });
 		this.addCommand({ id: "show-log", name: "Show sync log", callback: () => new LogModal(this.app, this).open() });
+		this.addCommand({ id: "update-now", name: "Update the plugin now", callback: () => this.checkPluginUpdate(true, true) });
 
 		const schedule = debounce(() => this.syncNow(false), 2000, true);
 		this.registerEvent(this.app.vault.on("modify", schedule));
@@ -187,7 +191,11 @@ export default class AdvancedVaultSync extends Plugin {
 		this.registerEvent(this.app.vault.on("rename", schedule));
 		this.registerInterval(window.setInterval(() => this.syncNow(false), 60_000));
 
-		this.app.workspace.onLayoutReady(() => this.restart());
+		this.app.workspace.onLayoutReady(() => {
+			this.restart();
+			window.setTimeout(() => this.checkPluginUpdate(), 15_000);
+		});
+		this.registerInterval(window.setInterval(() => this.checkPluginUpdate(), 12 * 60 * 60 * 1000));
 	}
 
 	onunload() {
@@ -449,37 +457,120 @@ export default class AdvancedVaultSync extends Plugin {
 		this.restart();
 	}
 
-	// ---------- plugin self-update ----------
+	// ---------- plugin self-update (from the server and from GitHub) ----------
 
-	async checkPluginUpdate(force = false) {
+	/** Looks for a newer plugin on the server and in the GitHub repo, and offers the newest. */
+	async checkPluginUpdate(force = false, installNow = false) {
 		if (!this.settings.autoUpdate && !force) return;
-		try {
-			const m = await this.api.pluginManifest();
-			if (!m.version || !newer(m.version, this.manifest.version)) {
-				if (force) new Notice(`Vault Sync plugin is up to date (${this.manifest.version}).`);
-				return;
+		if (installNow) new Notice("Vault Sync: checking for updates…");
+		const found: UpdateOffer[] = [];
+		const problems: string[] = [];
+		if (this.api.identity && this.device?.status === "approved") {
+			try {
+				const m = await this.api.pluginManifest();
+				if (m.version && m.files["main.js"] && m.files["manifest.json"]) found.push({ source: "server", version: m.version, files: m.files, urls: {} });
+			} catch (e) {
+				problems.push(`server: ${(e as Error).message}`);
 			}
-			new UpdateModal(this.app, this, m.version, m.files).open();
-		} catch (e) {
-			this.log(`Plugin update check failed: ${(e as Error).message}`);
 		}
+		const repo = parseRepo(this.settings.updateRepo);
+		if (repo) {
+			try {
+				const o = await githubOffer(repo);
+				if (o) found.push(o);
+			} catch (e) {
+				problems.push(`GitHub: ${(e as Error).message}`);
+			}
+		}
+		for (const p of problems) this.log(`Plugin update check — ${p}`);
+		let best: UpdateOffer | null = null;
+		for (const o of found) {
+			if (!newer(o.version, this.manifest.version)) continue;
+			if (!best || newer(o.version, best.version)) best = o; // equal versions: the server (checked first) wins
+		}
+		if (!best) {
+			if (force) new Notice(`Vault Sync plugin is up to date (${this.manifest.version}).${problems.length ? " Some checks failed; see the sync log." : ""}`);
+			return;
+		}
+		if (installNow) {
+			try {
+				new Notice(`Vault Sync: installing ${best.version}…`);
+				await this.installUpdate(best);
+				new Notice(`Vault Sync updated to ${best.version}.`);
+			} catch (e) {
+				new Notice(`Vault Sync update failed: ${(e as Error).message}`);
+			}
+			return;
+		}
+		if (!force && this.offered === best.version) return; // asked once this session already
+		this.offered = best.version;
+		new UpdateModal(this.app, this, best).open();
 	}
 
-	async installUpdate(files: Record<string, string>) {
+	async installUpdate(o: UpdateOffer) {
 		const dir = this.manifest.dir!;
 		const got: Record<string, Uint8Array> = {};
-		for (const [name, hash] of Object.entries(files)) {
-			const data = await this.api.pluginFile(name);
+		for (const [name, hash] of Object.entries(o.files)) {
+			const data = o.source === "server" ? await this.api.pluginFile(name) : await download(o.urls[name]);
 			if ((await sha256hex(data)) !== hash) throw new Error(`${name} didn't match its checksum`);
 			got[name] = data;
 		}
+		const m = JSON.parse(fromUtf8(got["manifest.json"]));
+		if (m.id !== this.manifest.id) throw new Error("that release is for a different plugin");
 		for (const [name, data] of Object.entries(got)) {
 			await this.app.vault.adapter.writeBinary(`${dir}/${name}`, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
 		}
+		this.log(`Plugin updated to ${o.version} from ${o.source === "server" ? "the server" : "GitHub"}.`);
 		const plugins = (this.app as any).plugins;
 		await plugins.disablePlugin(this.manifest.id);
 		await plugins.enablePlugin(this.manifest.id);
 	}
+}
+
+// ---------- update helpers ----------
+
+interface UpdateOffer {
+	source: "server" | "github";
+	version: string;
+	files: Record<string, string>; // file name -> sha256
+	urls: Record<string, string>; // GitHub download addresses
+}
+
+/** Accepts "owner/name", "github.com/owner/name" or a full https address. */
+export function parseRepo(s: string): string | null {
+	const t = s.trim().replace(/\.git$/, "").replace(/\/+$/, "");
+	const m = /^(?:https?:\/\/)?(?:www\.)?(?:github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/.exec(t);
+	return m ? `${m[1]}/${m[2]}` : null;
+}
+
+async function download(url: string): Promise<Uint8Array> {
+	const r = await requestUrl({ url, method: "GET", throw: false });
+	if (r.status !== 200) throw new Error(`download failed (${r.status})`);
+	return new Uint8Array(r.arrayBuffer);
+}
+
+/** Reads the repo's latest release. Needs main.js, manifest.json and checksums.txt as release files. */
+async function githubOffer(repo: string): Promise<UpdateOffer | null> {
+	const r = await requestUrl({ url: `https://api.github.com/repos/${repo}/releases/latest`, headers: { Accept: "application/vnd.github+json" }, throw: false });
+	if (r.status === 404) throw new Error(`no published release in ${repo}`);
+	if (r.status !== 200) throw new Error(`GitHub answered ${r.status}`);
+	const rel = r.json as { tag_name: string; assets: { name: string; browser_download_url: string }[] };
+	const urls: Record<string, string> = {};
+	for (const a of rel.assets) urls[a.name] = a.browser_download_url;
+	if (!urls["main.js"] || !urls["manifest.json"]) return null;
+	if (!urls["checksums.txt"]) throw new Error("the release has no checksums.txt, so it can't be checked");
+	const sums: Record<string, string> = {};
+	for (const line of fromUtf8(await download(urls["checksums.txt"])).split("\n")) {
+		const [h, n] = line.trim().split(/\s+/);
+		if (h && n) sums[n.replace(/^\*/, "")] = h;
+	}
+	const files: Record<string, string> = {};
+	for (const n of ["manifest.json", "main.js", "styles.css"]) {
+		if (!urls[n]) continue;
+		if (!sums[n]) throw new Error(`checksums.txt has no line for ${n}`);
+		files[n] = sums[n];
+	}
+	return { source: "github", version: rel.tag_name.replace(/^v/, ""), files, urls };
 }
 
 // ---------- settings tab ----------
@@ -509,6 +600,16 @@ class SettingsTab extends PluginSettingTab {
 		el.empty();
 		el.createEl("h2", { text: "Advanced Vault Sync" });
 		el.createEl("p", { cls: "setting-item-description", text: `Status: ${p.status.text}` });
+		new Setting(el)
+			.setName(`Plugin version ${p.manifest.version}`)
+			.setDesc("Checks GitHub and your server now and installs a newer version right away.")
+			.addButton((b) =>
+				b.setButtonText("Update now").onClick(async () => {
+					b.setDisabled(true);
+					await p.checkPluginUpdate(true, true);
+					b.setDisabled(false);
+				}),
+			);
 
 		// --- server ---
 		el.createEl("h3", { text: "Server" });
@@ -709,6 +810,16 @@ class SettingsTab extends PluginSettingTab {
 				}),
 			)
 			.addButton((b) => b.setButtonText("Check now").onClick(() => p.checkPluginUpdate(true)));
+		new Setting(el)
+			.setName("Plugin update repo")
+			.setDesc("GitHub repo to check for new plugin versions, as owner/name or its address. Leave empty to update only from the server.")
+			.addText((t) =>
+				t.setPlaceholder("freedomcommunications/advanced-vault-sync").setValue(p.settings.updateRepo).onChange(async (v) => {
+					if (v.trim() && !parseRepo(v)) return;
+					p.settings.updateRepo = v.trim() ? parseRepo(v)! : "";
+					await p.saveSettings();
+				}),
+			);
 		new Setting(el).setName("Sync log").addButton((b) => b.setButtonText("Show").onClick(() => new LogModal(this.app, p).open()));
 		this.dangerZone(el);
 	}
@@ -940,13 +1051,14 @@ class LogModal extends Modal {
 }
 
 class UpdateModal extends Modal {
-	constructor(app: App, private plugin: AdvancedVaultSync, private version: string, private files: Record<string, string>) {
+	constructor(app: App, private plugin: AdvancedVaultSync, private offer: UpdateOffer) {
 		super(app);
 	}
 	onOpen() {
 		const c = this.contentEl;
+		const from = this.offer.source === "server" ? "your server" : `GitHub (${this.plugin.settings.updateRepo})`;
 		c.createEl("h3", { text: "Vault Sync update" });
-		c.createEl("p", { text: `Version ${this.version} is available from your server (you have ${this.plugin.manifest.version}).` });
+		c.createEl("p", { text: `Version ${this.offer.version} is available from ${from}. You have ${this.plugin.manifest.version}.` });
 		new Setting(c)
 			.addButton((b) =>
 				b
@@ -955,11 +1067,12 @@ class UpdateModal extends Modal {
 					.onClick(async () => {
 						b.setDisabled(true);
 						try {
-							await this.plugin.installUpdate(this.files);
-							new Notice(`Vault Sync updated to ${this.version}.`);
+							await this.plugin.installUpdate(this.offer);
+							new Notice(`Vault Sync updated to ${this.offer.version}.`);
 							this.close();
 						} catch (e) {
 							new Notice(`Update failed: ${(e as Error).message}`);
+							b.setDisabled(false);
 						}
 					}),
 			)

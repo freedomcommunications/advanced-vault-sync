@@ -6,11 +6,16 @@ import { SyncEngine, VaultFS, SyncOptions } from "../src/engine";
 import { MemoryKV } from "../src/kv";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execSync, spawn } from "node:child_process";
 
 const URL = process.env.AVS_URL ?? "http://127.0.0.1:8790";
 const DATA = process.env.AVS_DATA ?? "/tmp/avstest/data";
 const ADMIN = process.env.AVS_ADMIN ?? "dylan";
 const ADMIN_PW = process.env.AVS_ADMIN_PW ?? "adminpassword1";
+
+const BIN = process.env.AVS_BIN; // set to restart the server during the test
+const CONFIG = process.env.AVS_CONFIG ?? "/tmp/avstest/config.json";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;
 function check(cond: boolean, msg: string) {
@@ -148,8 +153,33 @@ class Dev {
 	}
 
 	sync() {
-		return this.engine.sync();
+		return this.engine.sync().catch(() => {});
 	}
+
+	/** Syncs until a file shows up (the server hands out keys a moment after approval). */
+	async syncUntil(file: string, tries = 15) {
+		for (let i = 0; i < tries; i++) {
+			await this.sync();
+			if (this.fs.files.has(file)) return true;
+			await sleep(400);
+		}
+		return false;
+	}
+}
+
+async function restartServer() {
+	execSync("pkill -f '[a]vs-server serve' || true");
+	await sleep(500);
+	spawn(BIN!, ["serve", "-config", CONFIG], { detached: true, stdio: "ignore" }).unref();
+	for (let i = 0; i < 30; i++) {
+		try {
+			if ((await fetch(URL + "/api/v1/info")).ok) return;
+		} catch {
+			/* not up yet */
+		}
+		await sleep(200);
+	}
+	throw new Error("server didn't come back");
 }
 
 async function main() {
@@ -195,15 +225,12 @@ async function main() {
 	await A.fs.write("img/pic.png", new Uint8Array([137, 80, 78, 71, 1, 2, 3]));
 	await A.sync();
 
-	console.log("second device gets the key from the first");
+	console.log("second device gets the key from the server, with the first one off");
 	const B = new Dev("Mac mini");
 	await B.register(ADMIN, ADMIN_PW);
 	await admin.post("/devices", { action: "approve", id: B.id });
 	await B.start(vault);
-	await B.sync();
-	check(B.fs.files.size === 0, "B waits: no key yet");
-	await A.sync(); // A sees B and shares the key
-	await B.sync();
+	check(await B.syncUntil("Welcome.md"), "B got the vault key from the server's escrow (A never synced again)");
 	check(B.fs.text("Welcome.md") === A.fs.text("Welcome.md"), "note synced to B");
 	check(B.fs.text("Projects/Plan.md") === "secret plan: alpha bravo charlie\n", "nested note synced");
 	check(B.fs.files.get("img/pic.png")?.data.length === 7, "binary file synced");
@@ -291,11 +318,27 @@ async function main() {
 	}
 	check(refused, "revoked device is refused");
 	await A.sync();
-	check(A.engine.keyVersion === 2, "A rolled the vault key to v2");
+	check(A.engine.keyVersion === 2, "the vault key was rolled to v2 (by the server)");
 	await A.fs.put("After.md", "written after revoke\n");
 	await A.sync();
 	await R.sync();
 	check(R.fs.text("After.md") === "written after revoke\n", "remaining device got key v2 and the new note");
+
+	console.log("server restart locks the escrow until an admin unlocks it");
+	if (BIN) {
+		await restartServer();
+		const D = new Dev("LattePanda");
+		await D.register(ADMIN, ADMIN_PW);
+		await admin.post("/devices", { action: "approve", id: D.id });
+		await D.start(vault);
+		check(!(await D.syncUntil("After.md", 3)), "after a restart, a new device waits while keys are locked");
+		check((await admin.page("/")).includes("Vault keys are locked"), "web page shows the locked banner");
+		await admin.post("/keys", { action: "unlock", password: ADMIN_PW, back: "/" });
+		check(await D.syncUntil("After.md"), "after unlocking on the web page, the new device gets its key");
+		check(!(await admin.page("/")).includes("Vault keys are locked"), "banner gone after unlocking");
+	} else {
+		console.log("  (skipped: set AVS_BIN to test a restart)");
+	}
 
 	console.log("new device unlocks with the recovery key");
 	const C = new Dev("Windows VM");
@@ -324,6 +367,7 @@ async function main() {
 	console.log("tampering");
 	const st = admin.state();
 	check(Object.values<any>(st.devices).every((d) => !JSON.stringify(d).includes("BEGIN")), "no private keys in server state");
+	check(!!st.escrow && Object.keys(st.escrow.seals).length >= 1 && !JSON.stringify(st.escrow).includes("PRIVATE"), "escrow key stored only sealed with the admin password");
 	let replay = false;
 	try {
 		await A.api.put(vault, "0".repeat(64), { base_version: 0, key_version: 2, hash: "", deleted: true, enc_path: "x", blob: "", sig: "AAAA" });

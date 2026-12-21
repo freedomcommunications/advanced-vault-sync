@@ -3,7 +3,7 @@
 Read SPEC.md first. README.md has setup, release and test steps.
 
 ## Rules that must not break
-- End-to-end encryption: the server never gets a key that can decrypt notes, attachments or file paths. All encryption is in `plugin/src/crypto.ts`.
+- Encryption happens on devices (`plugin/src/crypto.ts`). The server stores only ciphertext. It holds vault keys only through the escrow (`server/escrow.go`): wrapped to an escrow key pair whose private half is on disk only sealed with admin passwords, and unsealed into memory at admin sign-in. Never write an unsealed key to disk or log.
 - The admin web page manages users, vaults, permissions, devices and keys only. Never add a way for it to show note contents or file names.
 - Devices are pending until approved. Every device request is signed (`X-AVS-*` headers); the message format is in `signRequest` (plugin) and `deviceAuth` (server). Change both together.
 - Device private keys are non-extractable WebCrypto keys in IndexedDB. Nothing secret goes in the plugin's data.json (it lives inside the vault).

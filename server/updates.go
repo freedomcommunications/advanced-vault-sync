@@ -225,6 +225,24 @@ func (s *Server) updatesPost(rw http.ResponseWriter, r *http.Request, cu ctxUser
 		}
 		updMu.Unlock()
 		back(rw, r, "/updates", "", nil)
+	case "update-now":
+		// one click: check GitHub, then install if there's something newer
+		rel, err := s.checkLatest()
+		updMu.Lock()
+		lastCheck, lastRel, lastErr = time.Now(), rel, ""
+		if err != nil {
+			lastErr = err.Error()
+		}
+		updMu.Unlock()
+		if err != nil {
+			back(rw, r, "/updates", "", err)
+			return
+		}
+		if rel.TagName == Version {
+			back(rw, r, "/updates", "Already on the newest version ("+Version+").", nil)
+			return
+		}
+		fallthrough
 	case "install":
 		updMu.Lock()
 		rel := lastRel

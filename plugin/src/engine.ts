@@ -15,6 +15,7 @@ import {
 	fromUtf8,
 	VaultCrypto,
 	verifyApproval,
+	verifyEscrow,
 	wrapVaultKey,
 	WrapSender,
 } from "./crypto";
@@ -232,12 +233,17 @@ export class SyncEngine {
 	/** Creates the vault's first key and recovery key. Returns the recovery key text to show once. */
 	async initVault(): Promise<string> {
 		await this.load();
+		const masters = await this.refreshMasterKeys();
+		const k = await this.api.keys(this.vaultId);
 		const key = newVaultKey();
 		const rec = await newRecoveryKey();
 		const wraps = [
 			{ recipient: this.dev.id, version: 1, wrap: await wrapVaultKey(key, this.vaultId, 1, this.dev.id, this.dev.ecdhPub, this.sender()) },
 			{ recipient: "recovery", version: 1, wrap: await wrapVaultKey(key, this.vaultId, 1, "recovery", rec.pub, this.sender()) },
 		];
+		if (await verifyEscrow(masters, k.escrow_pub, k.escrow_sig)) {
+			wraps.push({ recipient: "escrow", version: 1, wrap: await wrapVaultKey(key, this.vaultId, 1, "escrow", k.escrow_pub, this.sender()) });
+		}
 		await this.api.init(this.vaultId, rec.pub, wraps);
 		this.vc!.add(1, key);
 		await this.saveKeys();
@@ -312,8 +318,16 @@ export class SyncEngine {
 			else this.ui.log(`Skipping ${mem.name}: its approval doesn't verify`);
 		}
 
-		// share keys with devices that are missing some
+		// share keys with devices that are missing some, and with the server's escrow
 		const wraps = [];
+		const escrowOK = await verifyEscrow(masters, m.escrow_pub, m.escrow_sig);
+		if (m.escrow_pub && !escrowOK) this.ui.log("The server's escrow key isn't signed by its master key; not sharing with it.");
+		if (escrowOK) {
+			for (const v of this.vc!.versions()) {
+				if (v > m.key_version || m.escrow_has.includes(v)) continue;
+				wraps.push({ recipient: "escrow", version: v, wrap: await wrapVaultKey(this.vc!.rawKey(v)!, this.vaultId, v, "escrow", m.escrow_pub, this.sender()) });
+			}
+		}
 		for (const mem of verified) {
 			if (mem.device_id === this.dev.id) continue;
 			for (const v of this.vc!.versions()) {
@@ -339,6 +353,7 @@ export class SyncEngine {
 				rw.push({ recipient: mem.device_id, version: nv, wrap: await wrapVaultKey(key, this.vaultId, nv, mem.device_id, mem.ecdh_pub, this.sender()) });
 			}
 			rw.push({ recipient: "recovery", version: nv, wrap: await wrapVaultKey(key, this.vaultId, nv, "recovery", m.recovery_pub, this.sender()) });
+			if (escrowOK) rw.push({ recipient: "escrow", version: nv, wrap: await wrapVaultKey(key, this.vaultId, nv, "escrow", m.escrow_pub, this.sender()) });
 			try {
 				await this.api.postKeys(this.vaultId, nv, rw);
 				this.vc!.add(nv, key);

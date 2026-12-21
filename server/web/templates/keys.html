@@ -15,8 +15,17 @@
   </table>
 </section>
 <section class="card">
+  <h2>Vault key escrow
+    {{if not .D.EscExists}}<span class="pill">not set up</span>{{else if .D.EscUnlocked}}<span class="pill approved">unlocked</span>{{else}}<span class="pill warn">locked</span>{{end}}
+  </h2>
+  <p>The server keeps a copy of every vault key, locked with the admins' passwords. While it's unlocked, the server gives a newly approved computer its key right away and makes a new vault key after a revoke, with no other computer needed.</p>
+  {{if .D.EscUnlocked}}<p class="muted">Unlocked by {{.D.EscBy}} {{ago .D.EscSince}}. It stays unlocked until the server restarts.</p>
+  {{else if .D.EscExists}}<p class="muted">Locked since the server restarted. Use the Unlock box at the top of the page.</p>{{end}}
+  <p class="muted small">The keys are never written to disk unlocked, so a stolen disk or backup can't open notes. While unlocked they're in the server's memory.</p>
+</section>
+<section class="card">
   <h2>Vault keys</h2>
-  <p class="muted">Vault keys live only on approved devices. This shows which version each vault is on.</p>
+  <p class="muted">Which key version each vault is on.</p>
   <table>
     <tr><th>Vault</th><th>Key version</th><th>Status</th></tr>
     {{range .D.Vaults}}

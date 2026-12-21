@@ -31,5 +31,5 @@
   {{else}}<tr><td colspan="8" class="muted">No devices yet. Install the plugin in Obsidian and press Register.</td></tr>{{end}}
 </table>
 </section>
-<p class="muted small">Revoking a device marks its vault for a new key. Another approved device for that vault makes the new key on its next sync, so the revoked device can't read anything written afterwards.</p>
+<p class="muted small">Approving a device lets it get the vault key from the server (while the keys are unlocked) or from another approved device. Revoking one gives its vault a new key, so it can't read anything written afterwards.</p>
 {{end}}

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -41,6 +42,8 @@ type Server struct {
 	limit   *limiter
 	dirty   bool
 	web     *webUI
+	esc     escrowMem
+	sweepMu sync.Mutex
 }
 
 func loadConfig(path string) (Config, error) {
@@ -202,9 +205,10 @@ func (s *Server) flush() {
 
 // background saves last-seen times, expires sessions and prunes old history.
 func (s *Server) background() {
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(20 * time.Second)
 	lastPrune := time.Time{}
 	for range t.C {
+		s.escrowSweep()
 		s.flush()
 		now := time.Now()
 		s.st.mu.Lock()
@@ -307,6 +311,9 @@ func resetPassword(st *Store, name string) error {
 		for _, u := range s.Users {
 			if strings.EqualFold(u.Username, name) {
 				u.PwHash = hashPassword(pw)
+				if s.Escrow != nil {
+					delete(s.Escrow.Seals, u.ID) // sealed with the old password
+				}
 				for k, se := range s.Sessions {
 					if se.UserID == u.ID {
 						delete(s.Sessions, k)

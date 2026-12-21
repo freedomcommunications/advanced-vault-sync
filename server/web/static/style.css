@@ -55,3 +55,4 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:6px}
 .danger-zone{margin-top:14px}
 pre.notes{white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:8px;max-height:280px;overflow:auto}
 .badge.new{background:var(--accent);color:var(--accent-ink)}
+.flash.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--ink)}.flash.warn form{margin-top:8px}

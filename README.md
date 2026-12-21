@@ -36,6 +36,10 @@ journalctl -u advanced-vault-sync -f    # watch the logs
 cat /var/log/advanced-vault-sync/update.log   # last update
 ```
 
+## Vault keys on the server
+
+The server keeps a copy of every vault key, locked with the admins' passwords, so a new computer gets its key the moment you approve it. Signing in to the web page unlocks them until the server restarts. After a restart a banner asks you to unlock: new computers wait until you do, and everything else keeps syncing. The keys are never stored unlocked on disk.
+
 ## Set up a vault
 
 1. Open the web page and sign in.
@@ -44,18 +48,23 @@ cat /var/log/advanced-vault-sync/update.log   # last update
 
 ## Install the plugin on a computer
 
-1. Web page → **Updates** → **Download plugin (.zip)**.
-2. Unzip it into your Obsidian vault's `.obsidian/plugins/` folder, so you have `.obsidian/plugins/advanced-vault-sync/`.
-3. In Obsidian: Settings → Community plugins → turn on **Advanced Vault Sync**.
-4. Open its settings:
-   - Enter the server address (for example `http://10.10.0.5:8790`) and press **Connect**. Check the fingerprint matches the one on the web page's dashboard.
-   - Enter your username and password and press **Register**.
-5. On the web page → **Devices**, check the fingerprint and press **Approve**.
-6. Back in Obsidian, pick the vault and press **Use this vault**.
-   - **First computer for a vault:** it sets up the vault key and shows a **recovery key**. Save it somewhere outside the vault (a password manager). The server can't show it again.
-   - **Every other computer:** it gets the vault key automatically the next time an already-approved computer syncs. Or press **Enter recovery key**.
+**First install** (by hand, once per vault):
 
-After that the plugin updates itself from the server whenever you update the server.
+1. Download **advanced-vault-sync-plugin.zip** from the latest release on GitHub (or from your server's web page → **Updates** → **Download plugin**).
+2. Unzip it into the vault's `.obsidian/plugins/` folder, so you get `.obsidian/plugins/advanced-vault-sync/`. On a Mac, press Cmd+Shift+. in Finder to see the hidden `.obsidian` folder.
+3. In Obsidian: Settings → Community plugins → turn on **Advanced Vault Sync**.
+
+After that it updates itself — no other plugin needed.
+
+**Connect it:** open the plugin's settings.
+1. Enter the server address (for example `http://10.10.0.5:8790`) and press **Connect**. Check the fingerprint matches the one on the web page's dashboard.
+2. Enter your username and password and press **Register**.
+3. On the web page → **Devices**, check the fingerprint and press **Approve**.
+4. Back in Obsidian, pick the vault and press **Use this vault**.
+   - **First computer for a vault:** it sets up the vault key and shows a **recovery key**. Save it somewhere outside the vault (a password manager). The server can't show it again.
+   - **Every other computer:** it gets the vault key from the server as soon as you approve it. No other computer has to be on. (If the server was restarted, sign in to the web page once to unlock its copy of the keys.) The recovery key also works.
+
+**Plugin updates:** the plugin checks both your server and the GitHub repo (set under **Plugin update repo** in its settings) when Obsidian starts and every 12 hours. It offers whichever version is newer. Every download is checked against the release's `checksums.txt` before it's installed.
 
 ## Release a new version
 

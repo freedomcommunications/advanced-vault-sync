@@ -29,6 +29,15 @@
 <main class="{{if not .User}}center{{end}}">
   {{if .Msg}}<div class="flash ok">{{.Msg}}</div>{{end}}
   {{if .Err}}<div class="flash err">{{.Err}}</div>{{end}}
+  {{if .Locked}}
+  <div class="flash warn">
+    <b>Vault keys are locked</b> since the server restarted. New computers can't get their key until you unlock.
+    <form method="post" action="/keys" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="unlock"><input type="hidden" name="back" value="/{{if ne .Page "dashboard"}}{{.Page}}{{end}}">
+      <input name="password" type="password" placeholder="Your password" required autocomplete="current-password"><button>Unlock</button>
+    </form>
+  </div>
+  {{end}}
   {{template "content" .}}
 </main>
 </body>
