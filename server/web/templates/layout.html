@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Advanced Vault Sync</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{if .User}}
+<aside class="side">
+  <div class="brand">Advanced Vault Sync<span>Server {{.Version}}</span></div>
+  <nav>
+    <a href="/" class="{{if eq .Page "dashboard"}}on{{end}}">Dashboard</a>
+    <a href="/devices" class="{{if eq .Page "devices"}}on{{end}}">Devices{{if .Pending}} <b class="badge">{{.Pending}}</b>{{end}}</a>
+    <a href="/vaults" class="{{if eq .Page "vaults"}}on{{end}}">Vaults</a>
+    <a href="/users" class="{{if eq .Page "users"}}on{{end}}">Users</a>
+    <a href="/keys" class="{{if eq .Page "keys"}}on{{end}}">Keys</a>
+    <a href="/updates" class="{{if eq .Page "updates"}}on{{end}}">Updates</a>
+    <a href="/settings" class="{{if eq .Page "settings"}}on{{end}}">Settings</a>
+    <a href="/audit" class="{{if eq .Page "audit"}}on{{end}}">Audit log</a>
+  </nav>
+  <form method="post" action="/logout" class="logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <span>{{.User.Username}}</span><button class="link">Sign out</button>
+  </form>
+</aside>
+{{end}}
+<main class="{{if not .User}}center{{end}}">
+  {{if .Msg}}<div class="flash ok">{{.Msg}}</div>{{end}}
+  {{if .Err}}<div class="flash err">{{.Err}}</div>{{end}}
+  {{template "content" .}}
+</main>
+</body>
+</html>

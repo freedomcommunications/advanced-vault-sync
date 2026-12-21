@@ -1,0 +1,10 @@
+{{define "content"}}
+<h1>Audit log</h1>
+<section class="card">
+<table>
+  <tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr>
+  {{range .D.Entries}}<tr><td>{{when .Time}}</td><td>{{.Actor}}</td><td><code>{{.Action}}</code></td><td>{{.Detail}}</td></tr>
+  {{else}}<tr><td colspan="4" class="muted">Nothing yet.</td></tr>{{end}}
+</table>
+</section>
+{{end}}

@@ -1,0 +1,56 @@
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--muted:#677084;--line:#e3e6ec;--accent:#5b4bd6;--accent-ink:#fff;--ok:#1d7a46;--warn:#a86500;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#14161b;--card:#1c1f26;--ink:#e7e9ee;--muted:#9aa2b2;--line:#2c313b;--accent:#8b7dff;--accent-ink:#0f0f18;--ok:#4cc488;--warn:#e0a640;--bad:#ff7a70}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);display:flex;min-height:100vh}
+a{color:var(--accent)}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+.side{width:220px;flex:none;background:var(--card);border-right:1px solid var(--line);padding:20px 12px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{font-weight:700;font-size:15px;padding:0 10px 18px}
+.brand span{display:block;font-weight:400;font-size:12px;color:var(--muted)}
+nav a{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:8px;color:var(--ink);text-decoration:none}
+nav a:hover{background:var(--bg)}
+nav a.on{background:var(--accent);color:var(--accent-ink)}
+.badge{background:var(--bad);color:#fff;border-radius:10px;padding:0 7px;font-size:12px;margin-left:auto}
+.logout{margin-top:auto;padding:10px;display:flex;justify-content:space-between;align-items:center;color:var(--muted)}
+main{flex:1;padding:28px 36px;max-width:1200px}
+main.center{display:flex;flex-direction:column;align-items:center;justify-content:center}
+h1{font-size:22px;margin:0 0 6px}
+h2{font-size:16px;margin:0 0 12px;display:flex;gap:8px;align-items:center}
+h3{font-size:14px;margin:18px 0 8px}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:16px 0}
+.login{width:360px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.tile b{display:block;font-size:24px}
+.tile span{color:var(--muted)}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:8px;vertical-align:top}
+tr:last-child td{border-bottom:0}
+tr.revoked td,tr.denied td{opacity:.6}
+.actions{text-align:right;white-space:nowrap}
+.actions form{display:inline-flex;gap:6px}
+input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+button,.button{font:inherit;background:var(--accent);color:var(--accent-ink);border:0;border-radius:8px;padding:7px 14px;cursor:pointer;text-decoration:none;display:inline-block}
+button.ghost,.button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+button.link{background:none;color:var(--accent);padding:0}
+form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+form.stack{display:grid;gap:14px;max-width:520px}
+form.stack label,.login label{display:grid;gap:4px;font-weight:500}
+.login form{display:grid;gap:12px;margin-top:12px}
+label.check{display:flex!important;gap:8px;align-items:center;font-weight:400}
+.flash{padding:10px 14px;border-radius:8px;margin:8px 0}
+.flash.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.flash.err{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+.pill{font-size:12px;font-weight:500;border:1px solid var(--line);border-radius:10px;padding:1px 8px;color:var(--muted)}
+.pill.warn,.pill.pending{color:var(--warn);border-color:var(--warn)}
+.pill.approved{color:var(--ok);border-color:var(--ok)}
+.pill.revoked,.pill.denied{color:var(--bad);border-color:var(--bad)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--line);margin-right:7px}
+.dot.on{background:var(--ok)}
+details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:6px}
+.danger-zone{margin-top:14px}
+pre.notes{white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:8px;max-height:280px;overflow:auto}

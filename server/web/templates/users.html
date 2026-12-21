@@ -1,0 +1,46 @@
+{{define "content"}}
+<h1>Users</h1>
+<p class="muted">Admins can sign in here. Sync users can only register devices from the Obsidian plugin.</p>
+<section class="card">
+  <h2>Add user</h2>
+  <form method="post" action="/users" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="username" placeholder="Username" required maxlength="64" autocomplete="off">
+    <input name="password" type="password" placeholder="Password (10+ characters)" required minlength="10" autocomplete="new-password">
+    <select name="role"><option value="user">Sync user</option><option value="admin">Admin</option></select>
+    <button name="action" value="create">Add user</button>
+  </form>
+</section>
+<section class="card">
+<table>
+  <tr><th>User</th><th>Role</th><th>Vaults</th><th>Devices</th><th></th></tr>
+  {{range .D.Users}}
+  <tr class="{{if .U.Disabled}}revoked{{end}}">
+    <td>{{.U.Username}}{{if .U.Disabled}} <span class="pill revoked">disabled</span>{{end}}<div class="muted">since {{when .U.Created}}</div></td>
+    <td>{{if eq .U.Role "admin"}}Admin{{else}}Sync user{{end}}</td>
+    <td>{{range .Vaults}}<div>{{.}}</div>{{else}}<span class="muted">none</span>{{end}}</td>
+    <td>{{.Devices}}</td>
+    <td class="actions">
+      <form method="post" action="/users">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.U.ID}}">
+        {{if eq .U.Role "admin"}}<input type="hidden" name="role" value="user"><button name="action" value="role" class="ghost">Make sync user</button>
+        {{else}}<input type="hidden" name="role" value="admin"><button name="action" value="role" class="ghost">Make admin</button>{{end}}
+        {{if ne .U.ID $.D.Me}}
+          {{if .U.Disabled}}<button name="action" value="enable" class="ghost">Enable</button>{{else}}<button name="action" value="disable" class="ghost">Disable</button>{{end}}
+          <button name="action" value="delete" class="danger">Delete</button>
+        {{end}}
+      </form>
+      <details><summary>Reset password</summary>
+        <form method="post" action="/users" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.U.ID}}">
+          <input name="password" type="password" placeholder="New password" minlength="10" required autocomplete="new-password">
+          <button name="action" value="reset" class="ghost">Save</button>
+        </form>
+      </details>
+    </td>
+  </tr>
+  {{end}}
+</table>
+</section>
+<p class="muted small">Disabling or deleting a user, or removing them from a vault, gives that vault a new key on the next sync of another device.</p>
+{{end}}

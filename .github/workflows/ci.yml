@@ -1,0 +1,33 @@
+# Builds and runs the end-to-end test on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Plugin build
+        working-directory: plugin
+        run: npm ci && npm run build
+      - name: Server build and end-to-end test
+        run: |
+          cd server && go vet ./... && go build -o /tmp/avs-server . && cd ..
+          mkdir -p /tmp/avstest
+          echo '{"listen":"127.0.0.1:8790","data_dir":"/tmp/avstest/data"}' > /tmp/avstest/config.json
+          printf 'dylan\nadminpassword1\nadminpassword1\n' | /tmp/avs-server setup -config /tmp/avstest/config.json
+          /tmp/avs-server serve -config /tmp/avstest/config.json &
+          sleep 1
+          cd plugin && npx esbuild test/e2e.ts --bundle --platform=node --format=cjs --outfile=test/e2e.cjs && node test/e2e.cjs

@@ -1,0 +1,28 @@
+{{define "content"}}
+<h1>Keys</h1>
+<section class="card">
+  <h2>Master key</h2>
+  <p>Fingerprint: <code>{{fp .D.Pub}}</code></p>
+  <p class="muted">The master key signs device approvals and key rolls. It can't open notes. Devices pin it when they register and follow it when it's rolled.</p>
+  <form method="post" action="/keys">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button name="action" value="roll">Roll master key</button>
+  </form>
+  <h3>History</h3>
+  <table>
+    <tr><th>#</th><th>Fingerprint</th><th>Created</th></tr>
+    {{range $i, $c := .D.Chain}}<tr><td>{{$i}}</td><td><code>{{fp $c.Pub}}</code></td><td>{{when $c.Created}}</td></tr>{{end}}
+  </table>
+</section>
+<section class="card">
+  <h2>Vault keys</h2>
+  <p class="muted">Vault keys live only on approved devices. This shows which version each vault is on.</p>
+  <table>
+    <tr><th>Vault</th><th>Key version</th><th>Status</th></tr>
+    {{range .D.Vaults}}
+    <tr><td>{{.V.Name}}</td><td>{{if .V.Initialized}}v{{.V.KeyVersion}}{{else}}—{{end}}</td>
+      <td>{{if not .V.Initialized}}waiting for the first device{{else if .V.RotationNeeded}}<span class="pill warn">new key pending</span> made by the next device that syncs{{else}}current{{end}}</td></tr>
+    {{end}}
+  </table>
+</section>
+{{end}}

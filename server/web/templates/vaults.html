@@ -1,0 +1,55 @@
+{{define "content"}}
+<h1>Vaults</h1>
+<p class="muted">The server stores vaults encrypted and can't read them. Here you only create vaults and choose who may sync each one.</p>
+
+<section class="card">
+  <h2>New vault</h2>
+  <form method="post" action="/vaults" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="name" placeholder="Vault name, e.g. Notes" required maxlength="80">
+    <button name="action" value="create">Create vault</button>
+  </form>
+  <p class="muted small">The first approved device that picks this vault sets up its key and shows a recovery key to save.</p>
+</section>
+
+{{range .D.Vaults}}
+<section class="card">
+  <h2>{{.V.Name}}
+    {{if not .V.Initialized}}<span class="pill">not set up</span>{{else if .V.RotationNeeded}}<span class="pill warn">new key pending</span>{{else}}<span class="pill">key v{{.V.KeyVersion}}</span>{{end}}
+  </h2>
+  <p class="muted">{{.Stats.Files}} files · {{bytes .Stats.Bytes}} · {{.Members}} devices · created {{when .V.Created}}</p>
+  <table>
+    <tr><th>User</th><th>Access</th><th></th></tr>
+    {{$v := .}}
+    {{range .Users}}
+    <tr>
+      <td>{{.Username}}</td>
+      <td>{{if eq .Mode "rw"}}Read/write{{else}}Read-only{{end}}</td>
+      <td class="actions">
+        <form method="post" action="/vaults">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{$v.V.ID}}"><input type="hidden" name="user" value="{{.UserID}}">
+          {{if eq .Mode "rw"}}<button name="mode" value="ro" class="ghost">Make read-only</button>{{else}}<button name="mode" value="rw" class="ghost">Make read/write</button>{{end}}
+          <button name="mode" value="none" class="danger">Remove</button>
+          <input type="hidden" name="action" value="access">
+        </form>
+      </td>
+    </tr>
+    {{else}}<tr><td colspan="3" class="muted">Nobody has access yet.</td></tr>{{end}}
+  </table>
+  <form method="post" action="/vaults" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.V.ID}}"><input type="hidden" name="action" value="access">
+    <select name="user" required><option value="">Add user…</option>{{range $.D.Users}}<option value="{{.ID}}">{{.Username}}</option>{{end}}</select>
+    <select name="mode"><option value="rw">Read/write</option><option value="ro">Read-only</option></select>
+    <button class="ghost">Give access</button>
+  </form>
+  <details class="danger-zone"><summary>Delete this vault</summary>
+    <form method="post" action="/vaults" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.V.ID}}">
+      <input name="confirm" placeholder="Type {{.V.Name}} to confirm" required>
+      <button name="action" value="delete" class="danger">Delete vault and all its data</button>
+    </form>
+    <p class="muted small">Notes already on computers stay there. Only the server copy and its history are removed.</p>
+  </details>
+</section>
+{{end}}
+{{end}}

@@ -1,0 +1,28 @@
+{{define "content"}}
+<h1>Updates</h1>
+<section class="card">
+  <p>Server version: <b>{{.D.Current}}</b> ({{.D.Arch}}) · Plugin version served to devices: <b>{{or .D.Plugin "none"}}</b></p>
+  <form method="post" action="/updates" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button name="action" value="check" class="ghost">Check GitHub for updates</button>
+  </form>
+  {{if .D.CheckErr}}<div class="flash err">{{.D.CheckErr}}</div>{{end}}
+  {{if .D.Rel}}
+    <h2>Latest release: {{.D.Rel.TagName}}</h2>
+    <p class="muted">Published {{when .D.Rel.PublishedAt}} · checked {{ago .D.Checked}}</p>
+    {{if .D.Rel.Body}}<pre class="notes">{{.D.Rel.Body}}</pre>{{end}}
+    {{if .D.Newer}}
+    <form method="post" action="/updates">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button name="action" value="install">Install {{.D.Rel.TagName}} and restart</button>
+    </form>
+    {{else}}<p>This server is up to date.</p>{{end}}
+  {{end}}
+</section>
+<section class="card">
+  <h2>Plugin</h2>
+  <p>Each server release carries the matching Obsidian plugin. After a server update, devices see the new plugin version and update themselves.</p>
+  <p><a class="button ghost" href="/download/advanced-vault-sync.zip">Download plugin (.zip)</a></p>
+  <p class="muted small">To install by hand: unzip into your vault's <code>.obsidian/plugins/</code> folder, then turn on "Advanced Vault Sync" under Community plugins.</p>
+</section>
+{{end}}

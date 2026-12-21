@@ -1,0 +1,20 @@
+# Advanced Vault Sync — notes for Claude Code
+
+Read SPEC.md first. README.md has setup, release and test steps.
+
+## Rules that must not break
+- End-to-end encryption: the server never gets a key that can decrypt notes, attachments or file paths. All encryption is in `plugin/src/crypto.ts`.
+- The admin web page manages users, vaults, permissions, devices and keys only. Never add a way for it to show note contents or file names.
+- Devices are pending until approved. Every device request is signed (`X-AVS-*` headers); the message format is in `signRequest` (plugin) and `deviceAuth` (server). Change both together.
+- Device private keys are non-extractable WebCrypto keys in IndexedDB. Nothing secret goes in the plugin's data.json (it lives inside the vault).
+- Plugin sync/crypto code uses only WebCrypto and Obsidian APIs — no Node modules — so v2 can run on Obsidian mobile.
+- Server uses only the Go standard library (single static binary).
+- Releases come from GitHub Actions on a `v*` tag. Don't add manual upload steps.
+
+## Before finishing any change
+Run the end-to-end test (README → Develop). It must print `all passed`.
+
+## Wire formats (shared by server and plugin)
+- Public keys: base64 raw uncompressed P-256 point. Signatures: base64 r||s (ECDSA P-256, SHA-256).
+- Signed strings start with `avs-req`, `avs-register`, `avs-approve`, `avs-roll`, `avs-change`, `avs-wrap-sig`.
+- File IDs: HMAC-SHA256 of the path under a key derived from vault key version 1.

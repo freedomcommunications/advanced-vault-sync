@@ -1,0 +1,35 @@
+{{define "content"}}
+<h1>Devices</h1>
+<p class="muted">Each computer registers from the Obsidian plugin and waits here until you approve it. Compare the key fingerprint with the one shown in the plugin's settings.</p>
+<section class="card">
+<table>
+  <tr><th>Device</th><th>User</th><th>Vault</th><th>Status</th><th>Plugin</th><th>Last seen</th><th>Key fingerprint</th><th></th></tr>
+  {{range .D.Devices}}
+  <tr class="{{.D.Status}}">
+    <td>{{if .Online}}<i class="dot on"></i>{{else}}<i class="dot"></i>{{end}}{{.D.Name}}<div class="muted">{{.D.OS}} · {{.D.IP}}</div></td>
+    <td>{{.Username}}</td>
+    <td>{{or .Vault "—"}}</td>
+    <td><span class="pill {{.D.Status}}">{{.D.Status}}</span>{{if .D.StatusReason}}<div class="muted">{{.D.StatusReason}}</div>{{end}}</td>
+    <td>{{.D.PluginVersion}}</td>
+    <td>{{ago .D.LastSeen}}</td>
+    <td><code class="small">{{fp .D.SignPub}}</code></td>
+    <td class="actions">
+      <form method="post" action="/devices">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.D.ID}}">
+        {{if eq .D.Status "pending"}}<button name="action" value="approve">Approve</button><button name="action" value="deny" class="ghost">Deny</button>{{end}}
+        {{if eq .D.Status "approved"}}<button name="action" value="revoke" class="danger">Revoke</button>{{end}}
+        {{if or (eq .D.Status "revoked") (eq .D.Status "denied")}}<button name="action" value="approve" class="ghost">Re-approve</button><button name="action" value="delete" class="ghost">Remove</button>{{end}}
+      </form>
+      <details><summary>Rename</summary>
+        <form method="post" action="/devices" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.D.ID}}">
+          <input name="name" value="{{.D.Name}}" required><button name="action" value="rename" class="ghost">Save</button>
+        </form>
+      </details>
+    </td>
+  </tr>
+  {{else}}<tr><td colspan="8" class="muted">No devices yet. Install the plugin in Obsidian and press Register.</td></tr>{{end}}
+</table>
+</section>
+<p class="muted small">Revoking a device marks its vault for a new key. Another approved device for that vault makes the new key on its next sync, so the revoked device can't read anything written afterwards.</p>
+{{end}}

@@ -1,0 +1,12 @@
+{{define "content"}}
+<div class="card login">
+  <h1>Advanced Vault Sync</h1>
+  <p class="muted">Sign in to manage the sync server.</p>
+  {{if .D.NoUsers}}<div class="flash err">No admin exists yet. On the server, run <code>sudo avs-server setup</code>.</div>{{end}}
+  <form method="post" action="/login">
+    <label>Username<input name="username" autocomplete="username" required autofocus></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Sign in</button>
+  </form>
+</div>
+{{end}}

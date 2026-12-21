@@ -1,0 +1,9 @@
+{
+  "id": "advanced-vault-sync",
+  "name": "Advanced Vault Sync",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "End-to-end encrypted sync with your own Advanced Vault Sync Server.",
+  "author": "freedomcommunications",
+  "isDesktopOnly": true
+}

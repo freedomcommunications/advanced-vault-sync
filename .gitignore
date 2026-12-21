@@ -1,0 +1,7 @@
+node_modules/
+plugin/main.js
+plugin/test/e2e.cjs
+plugin/advanced-vault-sync/
+dist/
+.DS_Store
+*.tmp

@@ -1,0 +1,17 @@
+{{define "content"}}
+<h1>Settings</h1>
+<section class="card">
+<form method="post" action="/settings" class="stack">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Keep version history for (days)<input name="retention_days" type="number" min="1" max="3650" value="{{.D.S.RetentionDays}}"></label>
+  <label>Largest file allowed (MB)<input name="max_file_mb" type="number" min="1" max="2048" value="{{.D.S.MaxFileMB}}"></label>
+  <label>Revoke devices not seen for (days, 0 = never)<input name="inactivity_days" type="number" min="0" max="3650" value="{{.D.S.InactivityDays}}"></label>
+  <label>GitHub repo for updates<input name="github_repo" value="{{.D.S.GitHubRepo}}" placeholder="owner/name"></label>
+  <label>GitHub token (needed for a private repo; read-only "Contents" access is enough)
+    <input name="github_token" type="password" placeholder="{{if .D.HasToken}}saved — leave blank to keep{{else}}not set{{end}}" autocomplete="off"></label>
+  {{if .D.HasToken}}<label class="check"><input type="checkbox" name="clear_token" value="1"> Remove the saved token</label>{{end}}
+  <button>Save settings</button>
+</form>
+</section>
+<p class="muted small">Listening on <code>{{.D.Listen}}</code> · data in <code>{{.D.DataDir}}</code>. To change these, edit <code>/etc/advanced-vault-sync/config.json</code> and run <code>sudo systemctl restart advanced-vault-sync</code>.</p>
+{{end}}

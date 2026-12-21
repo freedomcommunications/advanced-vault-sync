@@ -1,0 +1,62 @@
+{{define "content"}}
+<h1>Dashboard</h1>
+<div class="tiles">
+  <div class="tile"><b>{{len .D.Vaults}}</b><span>vaults</span></div>
+  <div class="tile"><b>{{.D.Online}}</b><span>devices online</span></div>
+  <div class="tile"><b>{{len .D.PendingList}}</b><span>waiting for approval</span></div>
+  <div class="tile"><b>{{bytes .D.Total}}</b><span>encrypted data stored</span></div>
+</div>
+
+{{if .D.PendingList}}
+<section class="card">
+  <h2>Waiting for approval</h2>
+  <table>
+    <tr><th>Device</th><th>User</th><th>From</th><th>Key fingerprint</th><th></th></tr>
+    {{range .D.PendingList}}
+    <tr>
+      <td>{{.D.Name}}<div class="muted">{{.D.OS}}</div></td>
+      <td>{{.Username}}</td>
+      <td>{{.D.IP}}<div class="muted">{{ago .D.Created}}</div></td>
+      <td><code>{{fp .D.SignPub}}</code></td>
+      <td class="actions">
+        <form method="post" action="/devices"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.D.ID}}"><button name="action" value="approve">Approve</button><button name="action" value="deny" class="ghost">Deny</button></form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+</section>
+{{end}}
+
+<section class="card">
+  <h2>Vaults</h2>
+  {{if .D.Vaults}}
+  <table>
+    <tr><th>Vault</th><th>Files</th><th>Size</th><th>Devices</th><th>Key</th><th>Last change</th></tr>
+    {{range .D.Vaults}}
+    <tr>
+      <td>{{.V.Name}}</td>
+      <td>{{.Stats.Files}}</td>
+      <td>{{bytes .Stats.Bytes}}</td>
+      <td>{{.Members}}</td>
+      <td>{{if not .V.Initialized}}<span class="pill">not set up</span>{{else if .V.RotationNeeded}}<span class="pill warn">new key pending</span>{{else}}v{{.V.KeyVersion}}{{end}}</td>
+      <td>{{if .Stats.Changes}}{{ago .Stats.LastAt}}{{else}}—{{end}}</td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}<p class="muted">No vaults yet. <a href="/vaults">Create one</a>.</p>{{end}}
+</section>
+
+<section class="card">
+  <h2>Devices</h2>
+  <table>
+    <tr><th>Device</th><th>User</th><th>Vault</th><th>Status</th><th>Last seen</th></tr>
+    {{range .D.Devices}}{{if eq .D.Status "approved"}}
+    <tr>
+      <td>{{if .Online}}<i class="dot on"></i>{{else}}<i class="dot"></i>{{end}}{{.D.Name}}</td>
+      <td>{{.Username}}</td><td>{{or .Vault "—"}}</td><td>{{.D.Status}}</td><td>{{ago .D.LastSeen}}</td>
+    </tr>
+    {{end}}{{end}}
+  </table>
+</section>
+<p class="muted small">Master key fingerprint: <code>{{.D.Fingerprint}}</code></p>
+{{end}}
