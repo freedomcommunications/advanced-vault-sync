@@ -78,18 +78,11 @@ Releases are built by GitHub Actions — no manual uploads.
 ## Develop
 
 ```bash
-# server
-cd server && go build -o /tmp/avs-server . && go vet ./...
-
-# plugin
-cd plugin && npm ci && npm run build
-
-# end-to-end test (real server + simulated devices)
-mkdir -p /tmp/avstest && echo '{"listen":"127.0.0.1:8790","data_dir":"/tmp/avstest/data"}' > /tmp/avstest/config.json
-printf 'dylan\nadminpassword1\nadminpassword1\n' | /tmp/avs-server setup -config /tmp/avstest/config.json
-/tmp/avs-server serve -config /tmp/avstest/config.json &
-cd plugin && npx esbuild test/e2e.ts --bundle --platform=node --format=cjs --outfile=test/e2e.cjs && node test/e2e.cjs
+bash scripts/test.sh                  # build server + plugin and run the end-to-end test
+bash scripts/build-release.sh v1.2.3  # build everything a release needs into dist/
 ```
+
+GitHub Actions runs exactly these two scripts, so build or test changes go in `scripts/`, not in `.github/workflows/`.
 
 ## Layout
 
@@ -108,5 +101,6 @@ plugin/            Obsidian plugin (TypeScript)
   src/main.ts      Obsidian UI: settings, status bar, commands, modals
   test/e2e.ts      end-to-end test
 installer/         install.sh
-.github/workflows  CI and release
+scripts/           test.sh and build-release.sh (what CI runs)
+.github/workflows  thin wrappers that run the scripts
 ```

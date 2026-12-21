@@ -13,7 +13,10 @@ Read SPEC.md first. README.md has setup, release and test steps.
 - Updates from the web page run that release's `installer/install.sh` unattended (`AVS_UNATTENDED=1`, `AVS_TAG`) through the root updater. Any change to system setup (systemd units, folders, permissions, migrations) goes in install.sh and must be safe to run again on an existing install, without asking questions when unattended.
 
 ## Before finishing any change
-Run the end-to-end test (README → Develop). It must print `all passed`.
+Run `bash scripts/test.sh`. It must print `all passed`.
+
+## Build and CI
+GitHub Actions only runs `scripts/test.sh` and `scripts/build-release.sh`. Put build or test changes in those scripts; leave `.github/workflows/` alone.
 
 ## Wire formats (shared by server and plugin)
 - Public keys: base64 raw uncompressed P-256 point. Signatures: base64 r||s (ECDSA P-256, SHA-256).

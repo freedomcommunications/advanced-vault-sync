@@ -569,7 +569,7 @@ export class SyncEngine {
 		return 0;
 	}
 
-	/** Uploads local changes. Throws RetrySoon when the server has something newer. */
+	/** Uploads local changes. A clash on one file is settled on its own and never stops the rest. */
 	private async push() {
 		if (this.mode === "ro") return;
 		const o = this.opts();
@@ -592,16 +592,72 @@ export class SyncEngine {
 				st.size = s.size;
 				continue;
 			}
-			await this.upload(path, data, st?.version ?? 0, false, s);
+			await this.pushFile(path, data, st?.version ?? 0, false, s);
 		}
 		for (const path of Object.keys(this.state.files)) {
 			if (onDisk.has(path) || !this.included(path)) continue;
 			const st = this.state.files[path];
-			await this.upload(path, null, st.version, true, null);
+			await this.pushFile(path, null, st.version, true, null);
 		}
 	}
 
-	private async upload(path: string, data: Uint8Array | null, base: number, deleted: boolean, s: { mtime: number; size: number } | null) {
+	/**
+	 * Uploads one file. If the server already has a newer version, that version
+	 * (sent back with the refusal) is brought in first — merged, or kept as a
+	 * conflict copy — and the upload is tried again.
+	 */
+	private async pushFile(path: string, data: Uint8Array | null, base: number, deleted: boolean, s: { mtime: number; size: number } | null) {
+		for (let attempt = 0; attempt < 4; attempt++) {
+			const res = await this.upload(path, data, base, deleted, s);
+			if (res.ok) return;
+			const head = res.head;
+			if (!head) {
+				// the server has no such file (e.g. its history was pruned): start it fresh
+				if (deleted) {
+					delete this.state.files[path];
+					return;
+				}
+				base = 0;
+				continue;
+			}
+			if (deleted && head.deleted) {
+				delete this.state.files[path];
+				return;
+			}
+			try {
+				await this.apply(head);
+			} catch (e) {
+				if (e instanceof ApiError) throw e;
+				this.ui.log(`Couldn't bring in the server's version of ${path}: ${(e as Error).message}`);
+				return;
+			}
+			const st = this.state.files[path];
+			const now = await this.fs.stat(path);
+			if (!now) {
+				if (st) delete this.state.files[path];
+				return; // it was deleted on the server and that won
+			}
+			if (deleted) return; // an edit elsewhere beats a delete here: the file is back
+			const d = await this.fs.read(path);
+			if (st && (await sha256hex(d)) === st.hash) {
+				st.mtime = now.mtime;
+				st.size = now.size;
+				return; // the server's version is what we have now
+			}
+			data = d;
+			s = now;
+			base = st?.version ?? head.version;
+		}
+		this.ui.log(`${path} kept changing on the server while uploading; will try again next sync.`);
+	}
+
+	private async upload(
+		path: string,
+		data: Uint8Array | null,
+		base: number,
+		deleted: boolean,
+		s: { mtime: number; size: number } | null,
+	): Promise<{ ok: boolean; head?: Change | null }> {
 		const vc = this.vc!;
 		const kv = this.keyVersion;
 		const fileId = await vc.fileId(path);
@@ -631,13 +687,15 @@ export class SyncEngine {
 				this.state.files[path] = { fileId, version: r.version, hash: await sha256hex(data!), size: s!.size, mtime: s!.mtime };
 				await this.setBase(path, data!);
 			}
+			return { ok: true };
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 409) {
-				throw new RetrySoon(e.message.includes("key version") ? "keys" : "conflict");
+				if (e.message.includes("key version")) throw new RetrySoon("keys");
+				return { ok: false, head: (e.data?.head as Change | null) ?? null };
 			}
 			if (e instanceof ApiError && e.status === 413) {
 				this.ui.notice(`${path}: ${e.message}`);
-				return;
+				return { ok: true };
 			}
 			throw e;
 		}

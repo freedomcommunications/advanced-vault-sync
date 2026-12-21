@@ -273,6 +273,20 @@ async function main() {
 	check(!!conflictB && B.fs.text(conflictB) === "plan from A\n", "A's version saved as a conflict copy on B");
 	check(A.fs.text("Projects/Plan.md") === "plan from B\n" && !!conflictB && A.fs.text(conflictB) === "plan from A\n", "A ends up with the same two files");
 
+	console.log("conflict the pull didn't bring in (the 'Sync error: conflict' case)");
+	await A.fs.put("Lost.md", "from A\n");
+	await A.sync();
+	await B.fs.put("Lost.md", "from B\n");
+	(B.engine as any).state.lastSeq = 1e9; // B never saw A's change to Lost.md
+	await B.sync();
+	check(B.engine.lastError === "", `B syncs without an error (got: "${B.engine.lastError}")`);
+	const lostCopy = [...B.fs.files.keys()].find((p) => p.startsWith("Lost (conflict"));
+	check(B.fs.text("Lost.md") === "from B\n" && !!lostCopy && B.fs.text(lostCopy) === "from A\n", "B keeps its text and saves A's as a conflict copy");
+	(B.engine as any).state.lastSeq = 0;
+	await B.sync();
+	await A.sync();
+	check(A.fs.text("Lost.md") === "from B\n", "A gets B's version");
+
 	console.log("rename and delete");
 	A.fs.files.set("Renamed.md", A.fs.files.get("Welcome.md")!);
 	A.fs.files.delete("Welcome.md");
