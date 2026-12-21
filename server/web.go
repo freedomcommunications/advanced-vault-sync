@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -57,7 +58,7 @@ func humanBytes(n int64) string {
 
 func newWebUI(s *Server) *webUI {
 	w := &webUI{s: s, pages: map[string]*template.Template{}}
-	for _, p := range []string{"login", "dashboard", "users", "vaults", "devices", "keys", "updates", "settings", "audit"} {
+	for _, p := range []string{"login", "dashboard", "users", "vaults", "devices", "keys", "updates", "settings", "audit", "phone"} {
 		t := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/templates/layout.html", "web/templates/"+p+".html"))
 		w.pages[p] = t
 	}
@@ -85,6 +86,10 @@ func (w *webUI) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /settings", w.auth(w.settingsPost))
 	m.HandleFunc("GET /audit", w.auth(w.auditPage))
 	m.HandleFunc("GET /download/advanced-vault-sync.zip", w.auth(w.downloadPlugin))
+	// phone setup: open on purpose, a phone visits it before it has anything set up
+	m.HandleFunc("GET /phone", w.phonePage)
+	m.HandleFunc("GET /phone/ca.crt", w.phoneCA)
+	m.HandleFunc("GET /phone/vault-sync-starter.zip", w.phoneStarter)
 }
 
 type ctxUser struct {
@@ -773,5 +778,84 @@ func (w *webUI) downloadPlugin(rw http.ResponseWriter, r *http.Request, cu ctxUs
 		fw, _ := zw.Create("advanced-vault-sync/" + n)
 		fw.Write(b)
 	}
+	zw.Close()
+}
+
+// ---- phone setup ----
+
+func portOf(listen string) string {
+	if i := strings.LastIndex(listen, ":"); i >= 0 {
+		return listen[i+1:]
+	}
+	return listen
+}
+
+func (w *webUI) phonePage(rw http.ResponseWriter, r *http.Request) {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		host = h
+	}
+	d := map[string]any{"TLS": w.s.cfg.TLSListen != "" && w.s.tls != nil && len(w.s.tls.Names()) > 0, "HTTPPort": portOf(w.s.cfg.Listen)}
+	if d["TLS"].(bool) {
+		port := portOf(w.s.cfg.TLSListen)
+		names := w.s.tls.Names()
+		addrs := []string{}
+		best := ""
+		for _, n := range names {
+			if n == "localhost" || n == "127.0.0.1" || strings.Contains(n, ":") {
+				continue
+			}
+			a := "https://" + n + ":" + port
+			addrs = append(addrs, a)
+			if n == host {
+				best = a
+			}
+		}
+		if best == "" && len(addrs) > 0 {
+			best = addrs[0]
+		}
+		d["Best"], d["Addrs"], d["CAFP"] = best, addrs, w.s.tls.CAFingerprint()
+		d["HTTPAddr"] = "http://" + host + ":" + portOf(w.s.cfg.Listen)
+	}
+	var cu ctxUser
+	if c, err := r.Cookie("avs_session"); err == nil {
+		w.s.st.View(func(st *State) {
+			if se := st.Sessions[c.Value]; se != nil && time.Now().Before(se.Expires) {
+				if u := st.Users[se.UserID]; u != nil && !u.Disabled && u.Role == "admin" {
+					uc, sc := *u, *se
+					cu = ctxUser{&uc, &sc}
+				}
+			}
+		})
+	}
+	w.render(rw, r, cu, "phone", "Phone setup", d)
+}
+
+func (w *webUI) phoneCA(rw http.ResponseWriter, r *http.Request) {
+	if w.s.cfg.TLSListen == "" || w.s.tls == nil {
+		http.NotFound(rw, r)
+		return
+	}
+	rw.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	rw.Header().Set("Content-Disposition", `attachment; filename="Advanced-Vault-Sync-CA.crt"`)
+	rw.Write(w.s.tls.CAPEM())
+}
+
+// phoneStarter is an empty vault with the plugin already in it and turned on,
+// so a phone needs no access to hidden folders to install it.
+func (w *webUI) phoneStarter(rw http.ResponseWriter, r *http.Request) {
+	rw.Header().Set("Content-Type", "application/zip")
+	rw.Header().Set("Content-Disposition", `attachment; filename="Vault-Sync-starter.zip"`)
+	zw := zip.NewWriter(rw)
+	for _, n := range []string{"manifest.json", "main.js", "styles.css"} {
+		b, err := fs.ReadFile(pluginFS, "plugin_dist/"+n)
+		if err != nil {
+			continue
+		}
+		fw, _ := zw.CreateHeader(&zip.FileHeader{Name: "Vault Sync/.obsidian/plugins/advanced-vault-sync/" + n, Method: zip.Deflate, Modified: time.Now()})
+		fw.Write(b)
+	}
+	fw, _ := zw.CreateHeader(&zip.FileHeader{Name: "Vault Sync/.obsidian/community-plugins.json", Method: zip.Deflate, Modified: time.Now()})
+	fw.Write([]byte("[\n  \"advanced-vault-sync\"\n]"))
 	zw.Close()
 }

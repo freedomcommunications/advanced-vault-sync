@@ -66,6 +66,20 @@ After that it updates itself — no other plugin needed.
 
 **Plugin updates:** the plugin checks both your server and the GitHub repo (set under **Plugin update repo** in its settings) when Obsidian starts and every 12 hours. It offers whichever version is newer. Every download is checked against the release's `checksums.txt` before it's installed.
 
+## Phones (iPhone, iPad, Android)
+
+The same plugin runs on phones. The phone has to reach the server, at home or through your VPN / travel router.
+
+On the phone, open **`http://<server>:<port>/phone`** in the browser (Safari on iPhone). That page has everything:
+
+1. **Starter vault:** download it, unzip it in the Files app and open it in Obsidian. It's an empty vault with the plugin already inside, because a phone can't easily reach Obsidian's hidden plugin folder. Turn on community plugins when Obsidian asks.
+2. **iPhone/iPad only, trust the server:** Obsidian on iPhone only connects over HTTPS, and only to servers the phone trusts. The server makes its own certificate for this (on the HTTPS port, 8791 by default). Install it from the page, then turn it on under Settings → General → About → Certificate Trust Settings. Android doesn't need this and can use the plain http:// address.
+3. **Connect:** in the plugin's settings enter the address the page shows (https:// on iPhone), register, approve the phone on the web page, and pick the vault. The phone gets the vault key from the server and downloads your notes.
+
+Phones pause apps in the background, so the phone syncs while Obsidian is open and catches up as soon as you open it. The sync button in Obsidian's menu syncs right away.
+
+If the phone can't reach the server over the VPN, the firewall may only allow your home network: add the VPN's network too (`sudo ufw allow from <vpn-network> to any port 8790,8791 proto tcp`).
+
 ## Release a new version
 
 Releases are built by GitHub Actions — no manual uploads.

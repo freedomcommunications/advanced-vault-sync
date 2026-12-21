@@ -5,5 +5,5 @@
   "minAppVersion": "1.5.0",
   "description": "End-to-end encrypted sync with your own Advanced Vault Sync Server.",
   "author": "freedomcommunications",
-  "isDesktopOnly": true
+  "isDesktopOnly": false
 }

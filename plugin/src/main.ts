@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, requestUrl, debounce, FuzzySuggestModal } from "obsidian";
+import { App, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, requestUrl, debounce, FuzzySuggestModal } from "obsidian";
 import { Api, ApiError, Change, HttpFn } from "./api";
 import { fingerprint, generateDeviceKeys, sign, sha256hex, trustedMasterKeys, verifyApproval, fromUtf8 } from "./crypto";
 import { DeviceInfo, Status, SyncEngine, SyncOptions, VaultFS } from "./engine";
@@ -104,11 +104,21 @@ class ObsidianFS implements VaultFS {
 }
 
 function osName(): string {
-	const p = (navigator.platform || "").toLowerCase();
-	if (p.includes("mac")) return "macOS";
-	if (p.includes("win")) return "Windows";
-	if (p.includes("linux")) return "Linux";
-	return navigator.platform || "unknown";
+	if (Platform.isIosApp) return Platform.isTablet ? "iPad" : "iPhone";
+	if (Platform.isAndroidApp) return Platform.isTablet ? "Android tablet" : "Android";
+	if (Platform.isMacOS) return "macOS";
+	if (Platform.isWin) return "Windows";
+	if (Platform.isLinux) return "Linux";
+	return "unknown";
+}
+
+/** On iPhone, Obsidian only connects over HTTPS to a server the phone trusts. */
+function iosHint(url: string): string {
+	if (!Platform.isIosApp) return "";
+	const base = url.replace(/\/+$/, "").replace(/^https:/, "http:");
+	return url.startsWith("http://")
+		? ` iPhone needs the server's https:// address. Open ${base}/phone in Safari for the steps.`
+		: ` On iPhone, check the server's certificate is installed and trusted (open the server's /phone page in Safari).`;
 }
 
 function newer(a: string, b: string): boolean {
@@ -146,6 +156,18 @@ export default class AdvancedVaultSync extends Plugin {
 		this.statusEl.addClass("avs-status");
 		this.statusEl.onClickEvent(() => new LogModal(this.app, this).open());
 		this.setStatus(this.status);
+
+		// phones have no status bar: this button syncs and shows the status
+		this.addRibbonIcon("refresh-cw", "Vault Sync: sync now", async () => {
+			new Notice(`Vault Sync: ${this.status.text}`);
+			await this.syncNow(true);
+		});
+		// phones pause apps in the background: catch up as soon as Obsidian is back on screen
+		this.registerDomEvent(document, "visibilitychange", () => {
+			if (document.visibilityState !== "visible") return;
+			if (this.engine) this.syncNow(false);
+			else if (this.device?.status === "approved" || this.device?.status === "pending") this.restart();
+		});
 
 		this.settingsTab = new SettingsTab(this.app, this);
 		this.addSettingTab(this.settingsTab);
@@ -277,7 +299,7 @@ export default class AdvancedVaultSync extends Plugin {
 				if (ok) break;
 				backoff = 30_000;
 			} catch (e) {
-				this.setStatus({ kind: "offline", text: (e as Error).message });
+				this.setStatus({ kind: "offline", text: (e as Error).message + iosHint(this.settings.serverUrl) });
 				backoff = Math.min(backoff * 2, 120_000);
 			}
 			await sleep(backoff);
@@ -617,7 +639,7 @@ class SettingsTab extends PluginSettingTab {
 		let urlDraft = p.settings.serverUrl;
 		new Setting(el)
 			.setName("Server address")
-			.setDesc("For example http://10.10.0.5:8790")
+			.setDesc(Platform.isIosApp ? "On iPhone/iPad use the https:// address from the server's Phone setup page, for example https://10.10.0.5:8791" : "For example http://10.10.0.5:8790")
 			.addText((t) => t.setPlaceholder("http://server:8790").setValue(urlDraft).onChange((v) => (urlDraft = v.trim())))
 			.addButton((b) =>
 				b.setButtonText(pin && urlDraft === p.settings.serverUrl ? "Reconnect" : "Connect").onClick(async () => {
@@ -634,10 +656,13 @@ class SettingsTab extends PluginSettingTab {
 							this.display();
 						}).open();
 					} catch (e) {
-						new Notice(`Couldn't reach ${urlDraft}: ${(e as Error).message}`);
+						new Notice(`Couldn't reach ${urlDraft}: ${(e as Error).message}.${iosHint(urlDraft)}`, 12000);
 					}
 				}),
 			);
+		if (Platform.isIosApp && urlDraft.startsWith("http://")) {
+			el.createEl("p", { cls: "mod-warning", text: `iPhone/iPad can't use http:// addresses.${iosHint(urlDraft)}` });
+		}
 		if (pin) new Setting(el).setName("Server key fingerprint").setDesc(await fingerprint(pin));
 		if (!p.settings.serverUrl || !pin) return;
 

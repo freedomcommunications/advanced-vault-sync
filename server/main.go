@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -28,9 +29,11 @@ var pluginFS embed.FS
 var webFS embed.FS
 
 type Config struct {
-	Listen      string `json:"listen"`
-	DataDir     string `json:"data_dir"`
-	GitHubToken string `json:"github_token,omitempty"` // seeds the Settings page on first run
+	Listen      string   `json:"listen"`
+	DataDir     string   `json:"data_dir"`
+	GitHubToken string   `json:"github_token,omitempty"` // seeds the Settings page on first run
+	TLSListen   string   `json:"tls_listen,omitempty"`   // HTTPS for phones, e.g. ":8791"; empty = off
+	TLSNames    []string `json:"tls_names,omitempty"`    // extra names/addresses for the HTTPS certificate
 }
 
 type Server struct {
@@ -44,6 +47,7 @@ type Server struct {
 	web     *webUI
 	esc     escrowMem
 	sweepMu sync.Mutex
+	tls     *tlsManager
 }
 
 func loadConfig(path string) (Config, error) {
@@ -155,11 +159,39 @@ func (s *Server) routes() *http.ServeMux {
 }
 
 func (s *Server) serve() {
+	handler := securityHeaders(s.routes())
 	srv := &http.Server{
 		Addr:              s.cfg.Listen,
-		Handler:           securityHeaders(s.routes()),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+	}
+	s.tls = &tlsManager{dir: s.cfg.DataDir, extra: s.cfg.TLSNames}
+	if s.cfg.TLSListen != "" {
+		if err := s.tls.ensure(); err != nil {
+			log.Printf("HTTPS for phones is off: %v", err)
+		} else {
+			tsrv := &http.Server{
+				Addr:              s.cfg.TLSListen,
+				Handler:           handler,
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       120 * time.Second,
+				TLSConfig:         &tls.Config{GetCertificate: s.tls.getCertificate, MinVersion: tls.VersionTLS12},
+			}
+			go func() {
+				log.Printf("HTTPS for phones on %s (certificate covers: %s)", s.cfg.TLSListen, strings.Join(s.tls.Names(), ", "))
+				if err := tsrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("HTTPS for phones stopped: %v", err)
+				}
+			}()
+			go func() { // renew the certificate and follow address changes
+				for range time.Tick(6 * time.Hour) {
+					if err := s.tls.ensure(); err != nil {
+						log.Printf("HTTPS certificate: %v", err)
+					}
+				}
+			}()
+		}
 	}
 	go s.background()
 	go s.autoCheck()

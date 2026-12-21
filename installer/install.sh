@@ -96,6 +96,14 @@ else
 		port_free "$PORT" && break
 		say "Port $PORT is already in use by something else. Try another."
 	done
+	DEF_TLS=$((PORT + 1))
+	while ! port_free "$DEF_TLS" || [ "$DEF_TLS" = "$PORT" ]; do DEF_TLS=$((DEF_TLS + 1)); done
+	while :; do
+		ask TLS_PORT "HTTPS port for phones (iPhone needs HTTPS)" "$DEF_TLS"
+		[[ "$TLS_PORT" =~ ^[0-9]+$ ]] && [ "$TLS_PORT" -ge 1024 ] && [ "$TLS_PORT" -le 65535 ] && [ "$TLS_PORT" != "$PORT" ] || { say "Pick a different number from 1024 to 65535."; continue; }
+		port_free "$TLS_PORT" && break
+		say "Port $TLS_PORT is already in use by something else. Try another."
+	done
 	ask DATA "Folder to store the encrypted vaults" "/var/lib/advanced-vault-sync"
 	LAN="$(ip -o -f inet route show scope link 2>/dev/null | awk '!/docker|br-|veth/ {print $1; exit}')"
 	ask ALLOW "Allow connections from which network (CIDR, or 'any')" "${LAN:-any}"
@@ -123,8 +131,8 @@ install -d -m 750 -o root -g "$SVC_USER" "$CONF_DIR"
 install -d -m 755 -o root -g root "$LIB_DIR"
 if [ "$UPGRADE" = 0 ]; then
 	install -d -m 700 -o "$SVC_USER" -g "$SVC_USER" "$DATA"
-	jq -n --arg listen ":$PORT" --arg data "$DATA" --arg tok "$TOKEN" \
-		'{listen:$listen, data_dir:$data} + (if $tok != "" then {github_token:$tok} else {} end)' >"$CONF"
+	jq -n --arg listen ":$PORT" --arg tls ":$TLS_PORT" --arg data "$DATA" --arg tok "$TOKEN" \
+		'{listen:$listen, tls_listen:$tls, data_dir:$data} + (if $tok != "" then {github_token:$tok} else {} end)' >"$CONF"
 	chown root:"$SVC_USER" "$CONF"
 	chmod 640 "$CONF"
 fi
@@ -233,11 +241,30 @@ EOF
 
 systemctl daemon-reload
 
+# ---------- HTTPS for phones on servers installed before it existed ----------
+if [ "$UPGRADE" = 1 ] && [ -z "$(jq -r '.tls_listen // empty' "$CONF")" ]; then
+	PORT="$(jq -r '.listen' "$CONF" | sed 's/.*://')"
+	TLS_PORT=$((PORT + 1))
+	while ! port_free "$TLS_PORT"; do TLS_PORT=$((TLS_PORT + 1)); done
+	jq --arg tls ":$TLS_PORT" '. + {tls_listen:$tls}' "$CONF" >"$CONF.new" && mv "$CONF.new" "$CONF"
+	chown root:"$SVC_USER" "$CONF"; chmod 640 "$CONF"
+	say "Turned on HTTPS for phones on port $TLS_PORT."
+	# open it to the same networks the main port is open to
+	if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+		ufw status | awk -v p="$PORT" '($1==p || $1==p"/tcp") && $2=="ALLOW" {print ($3=="IN" ? $4 : $3)}' | sort -u | while read -r from; do
+			if [ "$from" = "Anywhere" ]; then ufw allow "$TLS_PORT/tcp" comment "Advanced Vault Sync HTTPS" >/dev/null
+			else ufw allow from "$from" to any port "$TLS_PORT" proto tcp comment "Advanced Vault Sync HTTPS" >/dev/null; fi
+		done
+	fi
+fi
+
 # ---------- firewall ----------
 if [ "$UPGRADE" = 0 ] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-	if [ "$ALLOW" = "any" ]; then ufw allow "$PORT/tcp" comment "Advanced Vault Sync" >/dev/null
-	else ufw allow from "$ALLOW" to any port "$PORT" proto tcp comment "Advanced Vault Sync" >/dev/null; fi
-	say "Firewall: opened port $PORT for $ALLOW."
+	for p in "$PORT" "$TLS_PORT"; do
+		if [ "$ALLOW" = "any" ]; then ufw allow "$p/tcp" comment "Advanced Vault Sync" >/dev/null
+		else ufw allow from "$ALLOW" to any port "$p" proto tcp comment "Advanced Vault Sync" >/dev/null; fi
+	done
+	say "Firewall: opened ports $PORT and $TLS_PORT for $ALLOW."
 elif [ "$UPGRADE" = 0 ]; then
 	say "Firewall (ufw) isn't active; nothing to open."
 fi
@@ -260,6 +287,8 @@ IP="$(hostname -I | awk '{print $1}')"
 echo
 bold "Done — Advanced Vault Sync Server $TAG is running."
 say "Web page:        http://$IP:$PORT_NOW"
+TLS_NOW="$(jq -r '.tls_listen // empty' "$CONF" | sed 's/.*://')"
+[ -n "$TLS_NOW" ] && say "Phone setup:     open http://$IP:$PORT_NOW/phone on the phone"
 say "Key fingerprint: $(avs-server fingerprint)"
 if [ "$UPGRADE" = 0 ]; then
 	echo

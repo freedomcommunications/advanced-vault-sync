@@ -1,0 +1,46 @@
+{{define "content"}}
+<h1>Phone setup</h1>
+<p class="muted">Open this page on the phone (on your home Wi-Fi or through the VPN). Do the steps once per phone.</p>
+
+{{if not .D.TLS}}
+<div class="flash err">HTTPS for phones is off on this server. iPhone needs it. Run the server update (Updates → Update now) or the install command again to turn it on.</div>
+{{end}}
+
+<section class="card">
+  <h2>1. Get Obsidian ready</h2>
+  <ol>
+    <li>Install <b>Obsidian</b> from the App Store or Play Store.</li>
+    <li>Download the <a class="button ghost" href="/phone/vault-sync-starter.zip">starter vault</a>. It's an empty vault with the sync plugin already inside.</li>
+    <li><b>iPhone/iPad:</b> in the Files app, open Downloads and tap the zip to unpack it. Move the <b>Vault Sync</b> folder into <b>On My iPhone → Obsidian</b>.<br>
+        <b>Android:</b> unpack the zip with your Files app into a folder you can find (for example Documents).</li>
+    <li>Open Obsidian. iPhone: the <b>Vault Sync</b> vault is in the list. Android: choose <b>Open folder as vault</b> and pick the <b>Vault Sync</b> folder.</li>
+    <li>When Obsidian asks about community plugins, choose <b>Turn on community plugins</b>. Advanced Vault Sync is already on.</li>
+  </ol>
+</section>
+
+{{if .D.TLS}}
+<section class="card">
+  <h2>2. iPhone/iPad only: trust this server</h2>
+  <p>iPhone only connects over HTTPS to servers it trusts. This server made its own certificate; install it once:</p>
+  <ol>
+    <li>In <b>Safari</b>, tap <a class="button ghost" href="/phone/ca.crt">Install certificate</a> and choose <b>Allow</b>.</li>
+    <li>Settings → <b>General → VPN &amp; Device Management</b> → Advanced Vault Sync CA → <b>Install</b>.</li>
+    <li>Settings → <b>General → About → Certificate Trust Settings</b> → turn on <b>Advanced Vault Sync CA</b>.</li>
+  </ol>
+  <p class="muted small">Its SHA-256 fingerprint (iPhone shows it under More Details): <code>{{.D.CAFP}}</code></p>
+  <p class="muted small">Android doesn't use this; it can use the plain http:// address below.</p>
+</section>
+{{end}}
+
+<section class="card">
+  <h2>3. Connect the plugin</h2>
+  <p>In Obsidian: Settings → <b>Advanced Vault Sync</b>. Enter the server address, press <b>Connect</b>, then register with your username and password, the same as on a computer.</p>
+  <table>
+    {{if .D.TLS}}<tr><td><b>iPhone / iPad</b></td><td><code>{{.D.Best}}</code></td></tr>{{end}}
+    <tr><td><b>Android</b></td><td><code>{{if .D.TLS}}{{.D.HTTPAddr}}{{else}}http://this-server:{{.D.HTTPPort}}{{end}}</code></td></tr>
+  </table>
+  {{if gt (len .D.Addrs) 1}}<p class="muted small">Other HTTPS addresses that work: {{range .D.Addrs}}<code>{{.}}</code> {{end}}</p>{{end}}
+  <p>Then approve the phone on the web page (Devices), pick the vault in the plugin, and it downloads your notes.</p>
+  <p class="muted small">iPhone may ask to let Obsidian find devices on your local network: choose Allow.</p>
+</section>
+{{end}}

@@ -219,6 +219,13 @@ Start by writing a short build plan in PLAN.md broken into milestones, each one 
 Show me PLAN.md and wait for my OK before writing code. Ask me if anything in SPEC.md is unclear or contradicts itself.
 ```
 
+## Phones (v2)
+
+- The plugin runs on iPhone, iPad and Android (`isDesktopOnly: false`). It uses only WebCrypto and Obsidian's APIs.
+- Obsidian on iPhone refuses plain HTTP and certificates the phone doesn't trust. The server makes its own small certificate authority and serves HTTPS on a second port (`tls_listen`, default 8791) with a certificate for its own names and addresses (renewed automatically, under Apple's 825-day limit). The iPhone installs and trusts that CA once from the server's `/phone` page. Android uses plain HTTP over the LAN/VPN.
+- `/phone` is open without signing in, because a phone visits it before it has anything set up. It shows the addresses to use, the CA certificate and its fingerprint, and a starter vault (an empty vault with the plugin already installed and turned on).
+- Phones have no status bar, so a ribbon button syncs and shows the status. Phones pause apps in the background; the plugin syncs again whenever Obsidian comes back on screen.
+
 ## Implementation notes (v1 as built)
 
 These differ from the plan above, for the reasons given:
