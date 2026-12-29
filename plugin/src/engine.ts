@@ -32,6 +32,15 @@ export interface VaultFS {
 	write(path: string, data: Uint8Array): Promise<void>;
 	/** Move a file to the vault's .trash (or delete it). */
 	trash(path: string): Promise<void>;
+	/** Part of a file, for big files that are sent in pieces. */
+	readRange(path: string, start: number, length: number): Promise<Uint8Array>;
+	/** Write a file piece by piece (big downloads go to a temporary file first). */
+	openWriter(path: string): Promise<{ write(d: Uint8Array): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>;
+	/** Move a file, replacing what's there and creating parent folders. */
+	rename(from: string, to: string): Promise<void>;
+	remove(path: string): Promise<void>;
+	/** A place for temporary files that never syncs. */
+	tmpPath(name: string): string;
 }
 
 export interface SyncOptions {
@@ -84,6 +93,8 @@ interface SyncState {
 class RetrySoon extends Error {}
 
 const MERGEABLE = /\.(md|txt)$/i;
+/** Files bigger than this are sent in encrypted pieces of this size and never held in memory whole. */
+export const CHUNK = 8 * 1024 * 1024;
 const MAX_BASE = 2 * 1024 * 1024;
 
 export function conflictName(path: string, who: string, when: Date): string {
@@ -430,6 +441,46 @@ export class SyncEngine {
 		return this.fs.read(path);
 	}
 
+	/** Content fingerprint: SHA-256 of the file, or for big files of its piece fingerprints, read piece by piece. */
+	private async contentHash(path: string, size: number): Promise<string> {
+		if (size <= CHUNK) return sha256hex(await this.fs.read(path));
+		const hs: string[] = [];
+		for (let off = 0; off < size; off += CHUNK) hs.push(await sha256hex(await this.fs.readRange(path, off, Math.min(CHUNK, size - off))));
+		return "c:" + (await sha256hex(hs.join("\n")));
+	}
+
+	/** What's on disk now. Unchanged files (same time and size as last sync) aren't read again. */
+	private async localState(path: string, st: FileState | undefined) {
+		const s = await this.fs.stat(path);
+		if (!s) return { exists: false, hash: "", s: null };
+		if (st && st.hash && st.mtime === s.mtime && st.size === s.size) return { exists: true, hash: st.hash, s };
+		return { exists: true, hash: await this.contentHash(path, s.size), s };
+	}
+
+	/** Downloads a big file's pieces into a temporary file. Returns its content fingerprint. */
+	private async fetchChunked(c: Change, tmp: string, label: string): Promise<string> {
+		const vc = this.vc!;
+		if ((await sha256hex(c.chunks!)) !== c.hash) throw new Error("chunk list doesn't match its hash");
+		const refs = JSON.parse(c.chunks!) as { h: string; s: number }[];
+		const w = await this.fs.openWriter(tmp);
+		const hs: string[] = [];
+		try {
+			for (let i = 0; i < refs.length; i++) {
+				this.ui.status({ kind: "syncing", text: `Downloading ${label} (${Math.floor((i / refs.length) * 100)}%)` });
+				const blob = await this.api.blob(this.vaultId, refs[i].h);
+				if ((await sha256hex(blob)) !== refs[i].h) throw new Error("downloaded data doesn't match its hash");
+				const plain = await vc.decryptChunk(c.key_version, c.file_id, c.version, i, refs.length, blob);
+				hs.push(await sha256hex(plain));
+				await w.write(plain);
+			}
+			await w.close();
+		} catch (e) {
+			await w.abort();
+			throw e;
+		}
+		return "c:" + (await sha256hex(hs.join("\n")));
+	}
+
 	private async setBase(path: string, data: Uint8Array) {
 		if (MERGEABLE.test(path) && data.length <= MAX_BASE) await this.kv.set(`base:${this.vaultId}:${path}`, fromUtf8(data));
 	}
@@ -495,18 +546,16 @@ export class SyncEngine {
 		if (!this.included(path) || path.includes("..")) return 0;
 		const st = this.state.files[path];
 		if (st && st.version >= c.version) return 0;
-
-		const disk = await this.readIfExists(path);
-		const diskHash = disk ? await sha256hex(disk) : "";
-		const dirty = disk !== null && (!st || diskHash !== st.hash);
 		const who = this.deviceNames[c.device_id] ?? "another device";
 
 		if (c.deleted) {
-			if (!disk) {
+			const loc = await this.localState(path, st);
+			const dirty = loc.exists && (!st || loc.hash !== st.hash);
+			if (!loc.exists) {
 				delete this.state.files[path];
 			} else if (!dirty || this.mode === "ro") {
-				if (dirty) await this.fs.write(await this.freePath(conflictName(path, "edited here", new Date())), disk);
-				await this.fs.trash(path);
+				if (dirty) await this.fs.rename(path, await this.freePath(conflictName(path, "edited here", new Date())));
+				else await this.fs.trash(path);
 				delete this.state.files[path];
 				await this.kv.del(`base:${this.vaultId}:${path}`);
 			} else {
@@ -516,6 +565,18 @@ export class SyncEngine {
 			}
 			return 0;
 		}
+
+		const max = this.opts().maxFileMB * 1024 * 1024;
+		if (c.size > max) {
+			if (!this.warnedBig.has(path)) this.ui.notice(`${path} is over this device's ${this.opts().maxFileMB} MB limit and won't download here.`);
+			this.warnedBig.add(path);
+			return 0;
+		}
+		if (c.chunks) return this.applyBig(c, path, st, who);
+
+		const disk = await this.readIfExists(path);
+		const diskHash = disk ? await sha256hex(disk) : "";
+		const dirty = disk !== null && (!st || diskHash !== st.hash);
 
 		const blob = await this.api.blob(this.vaultId, c.hash);
 		if ((await sha256hex(blob)) !== c.hash) throw new Error("downloaded data doesn't match its hash");
@@ -569,6 +630,36 @@ export class SyncEngine {
 		return 0;
 	}
 
+	/** A big file from another device: streamed to a temporary file, then moved into place. */
+	private async applyBig(c: Change, path: string, st: FileState | undefined, who: string): Promise<number> {
+		const loc = await this.localState(path, st);
+		const dirty = loc.exists && (!st || loc.hash !== st.hash);
+		const tmp = this.fs.tmpPath(`${c.file_id}-${c.version}.part`);
+		const remoteHash = await this.fetchChunked(c, tmp, path.split("/").pop()!);
+		const track = async () => {
+			const s = await this.fs.stat(path);
+			this.state.files[path] = { fileId: c.file_id, version: c.version, hash: remoteHash, size: s!.size, mtime: s!.mtime };
+		};
+		if (!loc.exists || !dirty || loc.hash === remoteHash) {
+			if (loc.exists && loc.hash === remoteHash) await this.fs.remove(tmp);
+			else await this.fs.rename(tmp, path);
+			await track();
+			return 0;
+		}
+		// both sides changed: newest wins, the other stays (as a conflict copy, or in the server's history)
+		if (this.mode !== "ro" && loc.s!.mtime > new Date(c.time).getTime()) {
+			await this.fs.remove(tmp);
+			this.state.files[path] = { fileId: c.file_id, version: c.version, hash: remoteHash, size: -1, mtime: -1 };
+			return 0;
+		}
+		const cp = await this.freePath(conflictName(path, "edited here", new Date(loc.s!.mtime)));
+		await this.fs.rename(path, cp);
+		await this.fs.rename(tmp, path);
+		await track();
+		this.ui.notice(`${path} changed on ${who}; your copy was saved as "${cp.split("/").pop()}".`);
+		return 1;
+	}
+
 	/** Uploads local changes. A clash on one file is settled on its own and never stops the rest. */
 	private async push() {
 		if (this.mode === "ro") return;
@@ -585,8 +676,8 @@ export class SyncEngine {
 				this.warnedBig.add(path);
 				continue;
 			}
-			const data = await this.fs.read(path);
-			const h = await sha256hex(data);
+			const data = s.size > CHUNK ? null : await this.fs.read(path);
+			const h = data ? await sha256hex(data) : await this.contentHash(path, s.size);
 			if (st && st.hash === h) {
 				st.mtime = s.mtime;
 				st.size = s.size;
@@ -638,8 +729,9 @@ export class SyncEngine {
 				return; // it was deleted on the server and that won
 			}
 			if (deleted) return; // an edit elsewhere beats a delete here: the file is back
-			const d = await this.fs.read(path);
-			if (st && (await sha256hex(d)) === st.hash) {
+			const d = now.size > CHUNK ? null : await this.fs.read(path);
+			const dh = d ? await sha256hex(d) : await this.contentHash(path, now.size);
+			if (st && dh === st.hash) {
 				st.mtime = now.mtime;
 				st.size = now.size;
 				return; // the server's version is what we have now
@@ -665,9 +757,32 @@ export class SyncEngine {
 		const encPath = await vc.encryptPath(kv, fileId, path);
 		let blob: Uint8Array | null = null;
 		let hash = "";
+		let chunks = "";
+		let plainHash = "";
 		if (data) {
 			blob = await vc.encryptFile(kv, fileId, version, data);
 			hash = await sha256hex(blob);
+			plainHash = await sha256hex(data);
+		} else if (!deleted) {
+			// big file: encrypt and send it piece by piece, then commit the list of pieces
+			const n = Math.ceil(s!.size / CHUNK);
+			const refs: { h: string; s: number }[] = [];
+			const hs: string[] = [];
+			const label = path.split("/").pop()!;
+			for (let i = 0; i < n; i++) {
+				this.ui.status({ kind: "syncing", text: `Uploading ${label} (${Math.floor((i / n) * 100)}%)` });
+				const want = Math.min(CHUNK, s!.size - i * CHUNK);
+				const plain = await this.fs.readRange(path, i * CHUNK, want);
+				if (plain.length !== want) throw new Error(`${path} changed while it was uploading`);
+				hs.push(await sha256hex(plain));
+				const enc = await vc.encryptChunk(kv, fileId, version, i, n, plain);
+				const h = await sha256hex(enc);
+				await this.api.putChunk(this.vaultId, h, enc);
+				refs.push({ h, s: enc.length });
+			}
+			chunks = JSON.stringify(refs);
+			hash = await sha256hex(chunks);
+			plainHash = "c:" + (await sha256hex(hs.join("\n")));
 		}
 		const sig = await sign(this.dev.signPriv, await changeMessage(this.vaultId, fileId, version, hash, deleted, kv, encPath));
 		try {
@@ -678,14 +793,15 @@ export class SyncEngine {
 				deleted,
 				enc_path: encPath,
 				blob: blob ? b64(blob) : "",
+				chunks: chunks || undefined,
 				sig,
 			});
 			if (deleted) {
 				delete this.state.files[path];
 				await this.kv.del(`base:${this.vaultId}:${path}`);
 			} else {
-				this.state.files[path] = { fileId, version: r.version, hash: await sha256hex(data!), size: s!.size, mtime: s!.mtime };
-				await this.setBase(path, data!);
+				this.state.files[path] = { fileId, version: r.version, hash: plainHash, size: s!.size, mtime: s!.mtime };
+				if (data) await this.setBase(path, data);
 			}
 			return { ok: true };
 		} catch (e) {
@@ -710,14 +826,26 @@ export class SyncEngine {
 		return { fileId, entries: r.history, devices: r.devices };
 	}
 
+	/** A saved version's content, for previews (small files only). */
 	async readVersion(c: Change): Promise<Uint8Array> {
+		if (c.chunks) throw new Error("too big to preview; restore it instead");
 		const blob = await this.api.blob(this.vaultId, c.hash);
 		return this.vc!.decryptFile(c.key_version, c.file_id, c.version, blob);
 	}
 
+	/** Writes a saved version to a path; big files are streamed. */
+	private async downloadTo(c: Change, path: string) {
+		if (!c.chunks) {
+			await this.fs.write(path, await this.readVersion(c));
+			return;
+		}
+		const tmp = this.fs.tmpPath(`${c.file_id}-${c.version}.part`);
+		await this.fetchChunked(c, tmp, path.split("/").pop()!);
+		await this.fs.rename(tmp, path);
+	}
+
 	async restoreVersion(path: string, c: Change) {
-		const data = await this.readVersion(c);
-		await this.fs.write(path, data);
+		await this.downloadTo(c, path);
 	}
 
 	async listDeleted(): Promise<{ path: string; change: Change; by: string }[]> {
@@ -739,9 +867,8 @@ export class SyncEngine {
 		const h = await this.api.history(this.vaultId, tomb.file_id);
 		const last = h.history.find((x) => !x.deleted);
 		if (!last) throw new Error("no saved version of that file is left on the server");
-		const data = await this.readVersion(last);
 		this.state.files[path] = { fileId: tomb.file_id, version: tomb.version, hash: "", size: -1, mtime: -1 };
-		await this.fs.write(path, data);
+		await this.downloadTo(last, path);
 		await this.saveState();
 	}
 }

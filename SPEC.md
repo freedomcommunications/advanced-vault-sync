@@ -219,6 +219,14 @@ Start by writing a short build plan in PLAN.md broken into milestones, each one 
 Show me PLAN.md and wait for my OK before writing code. Ask me if anything in SPEC.md is unclear or contradicts itself.
 ```
 
+## Big files
+
+- Default limit 5 GB per file (server Settings and each device's plugin settings). Phones default to 200 MB because they hold a whole file in memory.
+- Files up to 8 MB go in one encrypted blob, as before. Bigger files are split into 8 MB pieces, each encrypted with AES-256-GCM, with the vault, file, version, piece number and piece count sealed in, so pieces can't be swapped, reordered or dropped. Each piece is uploaded on its own (`PUT /vaults/{id}/chunks/{sha256}`, raw body), then the change names the list of pieces. Its hash is what the device signs.
+- On computers the plugin reads and writes big files piece by piece from disk (Node's fs), and downloads into a temporary file inside the plugin's folder that is moved into place when complete. Memory use stays around one piece.
+- A big file's fingerprint is the SHA-256 of its pieces' SHA-256s, so it's never read whole to check for changes. Files whose time and size haven't changed aren't read at all.
+- Pieces that end up unused (old versions past the history window, uploads that were never finished) are deleted by the server after a day.
+
 ## Phones (v2)
 
 - The plugin runs on iPhone, iPad and Android (`isDesktopOnly: false`). It uses only WebCrypto and Obsidian's APIs.

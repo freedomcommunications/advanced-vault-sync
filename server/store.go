@@ -72,6 +72,7 @@ type Session struct {
 type Settings struct {
 	RetentionDays  int    `json:"retention_days"`
 	MaxFileMB      int    `json:"max_file_mb"`
+	SettingsRev    int    `json:"settings_rev"`
 	InactivityDays int    `json:"inactivity_days"`
 	GitHubRepo     string `json:"github_repo"`
 	GitHubToken    string `json:"github_token"`
@@ -105,8 +106,31 @@ type Change struct {
 	KeyVersion int       `json:"key_version"`
 	DeviceID   string    `json:"device_id"`
 	EncPath    string    `json:"enc_path"`
+	Chunks     string    `json:"chunks,omitempty"` // big files: JSON list of encrypted pieces [{"h":hash,"s":size}]; Hash is its SHA-256
 	Sig        string    `json:"sig"`
 	Time       time.Time `json:"time"`
+}
+
+type ChunkRef struct {
+	H string `json:"h"`
+	S int64  `json:"s"`
+}
+
+// BlobHashes lists every stored blob a change needs.
+func (c *Change) BlobHashes() []string {
+	if c.Chunks == "" {
+		if c.Hash == "" {
+			return nil
+		}
+		return []string{c.Hash}
+	}
+	var refs []ChunkRef
+	json.Unmarshal([]byte(c.Chunks), &refs)
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, r.H)
+	}
+	return out
 }
 
 type vaultLog struct {
@@ -118,6 +142,8 @@ type vaultLog struct {
 }
 
 const maxAudit = 5000
+
+const defaultMaxFileMB = 5120 // 5 GB
 
 type Store struct {
 	mu   sync.RWMutex
@@ -170,7 +196,14 @@ func OpenStore(dir string) (*Store, error) {
 		st.S.Settings.RetentionDays = 30
 	}
 	if st.S.Settings.MaxFileMB == 0 {
-		st.S.Settings.MaxFileMB = 100
+		st.S.Settings.MaxFileMB = defaultMaxFileMB
+	}
+	if st.S.Settings.SettingsRev < 1 {
+		// big files are sent in pieces now: lift the old 100 MB default to 5 GB
+		if st.S.Settings.MaxFileMB == 100 {
+			st.S.Settings.MaxFileMB = defaultMaxFileMB
+		}
+		st.S.Settings.SettingsRev = 1
 	}
 	if st.S.Settings.GitHubRepo == "" {
 		st.S.Settings.GitHubRepo = "freedomcommunications/advanced-vault-sync"
@@ -480,7 +513,14 @@ func (st *Store) Prune(vaultID string, retention time.Duration) (int, error) {
 		removed++
 	}
 	if removed == 0 {
+		live := map[string]bool{}
+		for _, e := range vl.entries {
+			for _, h := range e.BlobHashes() {
+				live[h] = true
+			}
+		}
 		st.mu.Unlock()
+		st.sweepBlobs(vaultID, live)
 		return 0, nil
 	}
 	// a file whose tombstone aged out loses its head too
@@ -520,19 +560,27 @@ func (st *Store) Prune(vaultID string, retention time.Duration) (int, error) {
 	vl.heads = heads
 	live := map[string]bool{}
 	for _, e := range keep {
-		live[e.Hash] = true
+		for _, h := range e.BlobHashes() {
+			live[h] = true
+		}
 	}
 	st.mu.Unlock()
-	// delete unreferenced blobs
+	st.sweepBlobs(vaultID, live)
+	return removed, nil
+}
+
+// sweepBlobs deletes stored blobs nothing refers to (old versions, pieces of an
+// upload that was never finished). Files younger than a day are left alone, so
+// an upload in progress is never touched.
+func (st *Store) sweepBlobs(vaultID string, live map[string]bool) {
 	root := filepath.Join(st.dir, "blobs", vaultID)
 	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return nil
 		}
-		if !live[info.Name()] && time.Since(info.ModTime()) > time.Hour {
+		if !live[info.Name()] && time.Since(info.ModTime()) > 24*time.Hour {
 			os.Remove(path)
 		}
 		return nil
 	})
-	return removed, nil
 }

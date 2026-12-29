@@ -50,6 +50,38 @@ class MemFS implements VaultFS {
 		this.files.delete(p);
 		this.trashed.push(p);
 	}
+	async readRange(p: string, start: number, len: number) {
+		return this.files.get(p)!.data.slice(start, start + len);
+	}
+	async openWriter(p: string) {
+		const parts: Uint8Array[] = [];
+		return {
+			write: async (d: Uint8Array) => {
+				parts.push(d.slice());
+			},
+			close: async () => {
+				const all = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+				let o = 0;
+				for (const x of parts) {
+					all.set(x, o);
+					o += x.length;
+				}
+				await this.write(p, all);
+			},
+			abort: async () => {},
+		};
+	}
+	async rename(from: string, to: string) {
+		const f = this.files.get(from)!;
+		this.files.delete(from);
+		this.files.set(to, { data: f.data, mtime: (this.clock += 1000) });
+	}
+	async remove(p: string) {
+		this.files.delete(p);
+	}
+	tmpPath(name: string) {
+		return ".obsidian/plugins/advanced-vault-sync/tmp/" + name;
+	}
 	text(p: string) {
 		const f = this.files.get(p);
 		return f ? fromUtf8(f.data) : undefined;
@@ -59,7 +91,7 @@ class MemFS implements VaultFS {
 	}
 }
 
-const opts = (): SyncOptions => ({
+const baseOpts = (): SyncOptions => ({
 	configDir: ".obsidian",
 	pluginId: "advanced-vault-sync",
 	syncSettings: true,
@@ -124,6 +156,7 @@ class Dev {
 	keys!: Awaited<ReturnType<typeof generateDeviceKeys>>;
 	engine!: SyncEngine;
 	notices: string[] = [];
+	maxMB = 100;
 	constructor(public name: string) {}
 
 	async register(user: string, pw: string) {
@@ -146,7 +179,7 @@ class Dev {
 			this.fs,
 			{ id: this.id, userId: this.userId, name: this.name, signPriv: this.keys.signPriv, signPub: this.keys.signPub, ecdhPriv: this.keys.ecdhPriv, ecdhPub: this.keys.ecdhPub, approvalSig: d.approval_sig },
 			vaultId,
-			opts,
+			() => ({ ...baseOpts(), maxFileMB: this.maxMB }),
 			{ notice: (m) => this.notices.push(m), status: () => {}, log: () => {} },
 		);
 		await this.api.join(vaultId);
@@ -286,6 +319,73 @@ async function main() {
 	await B.sync();
 	await A.sync();
 	check(A.fs.text("Lost.md") === "from B\n", "A gets B's version");
+
+	console.log("big files go in encrypted pieces");
+	const MB = 1024 * 1024;
+	const big = new Uint8Array(20 * MB + 123);
+	for (let i = 0; i < big.length; i += 65536) globalThis.crypto.getRandomValues(big.subarray(i, Math.min(i + 65536, big.length)));
+	big.set(utf8("BIG-FILE-SECRET-MARKER"), 5 * MB);
+	await A.fs.write("Videos/big.bin", big);
+	await A.sync();
+	await B.sync();
+	const same = (x?: Uint8Array, y?: Uint8Array) => !!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]);
+	check(same(B.fs.files.get("Videos/big.bin")?.data, big), "20 MB file arrived intact on B");
+	const head = Object.values<any>((await A.api.changes(vault, 0)).changes).reverse().find((c: any) => c.size > 20 * MB);
+	check(!!head?.chunks && JSON.parse(head.chunks).length === 3, "it was sent as 3 encrypted pieces");
+	const serverBytes = (() => {
+		const parts: Buffer[] = [];
+		const walk = (d: string) => {
+			for (const f of fs.readdirSync(d)) {
+				const p2 = path.join(d, f);
+				if (fs.statSync(p2).isDirectory()) walk(p2);
+				else parts.push(fs.readFileSync(p2));
+			}
+		};
+		walk(DATA);
+		return Buffer.concat(parts);
+	})();
+	check(!serverBytes.includes("BIG-FILE-SECRET-MARKER"), "big file's contents aren't readable on the server");
+	const edited = big.slice();
+	edited.set(utf8("edited on B"), 15 * MB);
+	await B.fs.write("Videos/big.bin", edited);
+	await B.sync();
+	await A.sync();
+	check(same(A.fs.files.get("Videos/big.bin")?.data, edited), "an edit to the big file reached A");
+	const h1 = await A.engine.history("Videos/big.bin");
+	await A.engine.restoreVersion("Videos/big.bin", h1.entries[h1.entries.length - 1]);
+	check(same(A.fs.files.get("Videos/big.bin")?.data, big), "the first version of the big file restored from history");
+	await A.sync();
+	await B.sync();
+	check(same(B.fs.files.get("Videos/big.bin")?.data, big), "the restore synced to B");
+	const vA = big.slice();
+	vA.set(utf8("A was here"), 1 * MB);
+	const vB = big.slice();
+	vB.set(utf8("B was here"), 1 * MB);
+	await A.fs.write("Videos/big.bin", vA);
+	await B.fs.write("Videos/big.bin", vB);
+	await A.sync();
+	await B.sync();
+	await A.sync();
+	const bigCopy = [...B.fs.files.keys()].find((p2) => p2.startsWith("Videos/big (conflict"));
+	check(same(B.fs.files.get("Videos/big.bin")?.data, vB) || same(B.fs.files.get("Videos/big.bin")?.data, vA), "both edited the big file: one version is in place");
+	check(!!bigCopy || same(A.fs.files.get("Videos/big.bin")?.data, B.fs.files.get("Videos/big.bin")?.data), "the other is kept, nothing lost");
+	const small = new Dev("Small phone");
+	small.maxMB = 10;
+	await small.register(ADMIN, ADMIN_PW);
+	await admin.post("/devices", { action: "approve", id: small.id });
+	await small.start(vault);
+	await small.syncUntil("Welcome.md");
+	check(!small.fs.files.has("Videos/big.bin") && small.engine.lastError === "", "a device with a 10 MB limit skips the big file without an error");
+	A.fs.files.delete("Videos/big.bin");
+	await A.sync();
+	await B.sync();
+	check(!B.fs.files.has("Videos/big.bin"), "deleting the big file reached B");
+	const delBig = (await B.engine.listDeleted()).find((d) => d.path === "Videos/big.bin")!;
+	await B.engine.restoreDeleted(delBig.path, delBig.change);
+	check(B.fs.files.get("Videos/big.bin")?.data.length === big.length, "the deleted big file restored");
+	for (const p2 of [...B.fs.files.keys()].filter((x) => x.startsWith("Videos/"))) B.fs.files.delete(p2);
+	await B.sync();
+	await A.sync();
 
 	console.log("rename and delete");
 	A.fs.files.set("Renamed.md", A.fs.files.get("Welcome.md")!);

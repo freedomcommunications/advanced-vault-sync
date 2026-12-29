@@ -721,7 +721,7 @@ func (w *webUI) settingsPost(rw http.ResponseWriter, r *http.Request, cu ctxUser
 		if err != nil {
 			return err
 		}
-		mx, err := atoi("max_file_mb", 1, 2048)
+		mx, err := atoi("max_file_mb", 1, 102400)
 		if err != nil {
 			return err
 		}

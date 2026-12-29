@@ -4,7 +4,7 @@ export interface HttpRequest {
 	url: string;
 	method: string;
 	headers: Record<string, string>;
-	body?: string;
+	body?: string | ArrayBuffer;
 }
 
 export interface HttpResponse {
@@ -40,6 +40,7 @@ export interface Change {
 	key_version: number;
 	device_id: string;
 	enc_path: string;
+	chunks?: string; // big files: JSON list [{h, s}] of encrypted pieces
 	sig: string;
 	time: string;
 }
@@ -73,9 +74,11 @@ export class Api {
 	}
 
 	private async send(method: string, path: string, body?: unknown, signed = true): Promise<HttpResponse> {
-		const bodyStr = body === undefined ? "" : JSON.stringify(body);
+		const raw = body instanceof Uint8Array ? body : null;
+		const bodyStr = raw ? raw : body === undefined ? "" : JSON.stringify(body);
 		const headers: Record<string, string> = {};
-		if (bodyStr) headers["Content-Type"] = "application/json";
+		if (raw) headers["Content-Type"] = "application/octet-stream";
+		else if (bodyStr) headers["Content-Type"] = "application/json";
 		if (signed) {
 			if (!this.identity) throw new Error("this device isn't registered");
 			const s = await signRequest(this.identity.signPriv, method, path, bodyStr);
@@ -87,7 +90,8 @@ export class Api {
 		}
 		let res: HttpResponse;
 		try {
-			res = await this.http({ url: this.baseUrl + path, method, headers, body: bodyStr || undefined });
+			const payload = raw ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer) : (bodyStr as string) || undefined;
+			res = await this.http({ url: this.baseUrl + path, method, headers, body: payload });
 		} catch (e) {
 			throw new ApiError(0, `can't reach the server (${(e as Error).message})`);
 		}
@@ -193,10 +197,14 @@ export class Api {
 		return this.json<{ latest: number }>("GET", `/api/v1/vaults/${vaultId}/wait?since=${since}`);
 	}
 
+	putChunk(vaultId: string, hash: string, data: Uint8Array) {
+		return this.json<{ ok: boolean }>("PUT", `/api/v1/vaults/${vaultId}/chunks/${hash}`, data);
+	}
+
 	put(
 		vaultId: string,
 		fileId: string,
-		body: { base_version: number; key_version: number; hash: string; deleted: boolean; enc_path: string; blob: string; sig: string },
+		body: { base_version: number; key_version: number; hash: string; deleted: boolean; enc_path: string; blob: string; chunks?: string; sig: string },
 	) {
 		return this.json<{ seq: number; version: number }>("PUT", `/api/v1/vaults/${vaultId}/files/${fileId}`, body);
 	}

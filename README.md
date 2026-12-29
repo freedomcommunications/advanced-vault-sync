@@ -36,6 +36,15 @@ journalctl -u advanced-vault-sync -f    # watch the logs
 cat /var/log/advanced-vault-sync/update.log   # last update
 ```
 
+## What syncs
+
+Everything in the vault: notes, PDFs, Office documents, images, audio, video, any file type. To see every file type inside Obsidian, turn on Settings → Files and links → **Detect all file extensions**.
+
+- **Size limit:** 5 GB per file by default. The server's limit is on its **Settings** page. Each device has its own limit in the plugin settings.
+- **Big files:** files over 8 MB are sent in encrypted 8 MB pieces and written straight to disk, so even a 5 GB file never sits in memory.
+- **Phones:** a phone has to hold a whole file in memory, so phones default to 200 MB and skip bigger files with a notice. You can raise it per phone.
+- **Server disk:** the server keeps old versions for the history window (30 days by default). A big file that changes often uses that much more space.
+
 ## Vault keys on the server
 
 The server keeps a copy of every vault key, locked with the admins' passwords, so a new computer gets its key the moment you approve it. Signing in to the web page unlocks them until the server restarts. After a restart a banner asks you to unlock: new computers wait until you do, and everything else keeps syncing. The keys are never stored unlocked on disk.

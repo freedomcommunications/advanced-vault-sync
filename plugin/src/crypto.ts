@@ -259,6 +259,15 @@ export class VaultCrypto {
 	async decryptFile(v: number, fileId: string, version: number, blob: Uint8Array): Promise<Uint8Array> {
 		return this.open(v, blob, `avs-blob\n${this.vaultId}\n${fileId}\n${version}`);
 	}
+
+	/** One piece of a big file. The index and the piece count are sealed in, so pieces can't be reordered or dropped. */
+	async encryptChunk(v: number, fileId: string, version: number, index: number, count: number, data: Uint8Array): Promise<Uint8Array> {
+		return this.seal(v, data, `avs-chunk\n${this.vaultId}\n${fileId}\n${version}\n${index}\n${count}`);
+	}
+
+	async decryptChunk(v: number, fileId: string, version: number, index: number, count: number, blob: Uint8Array): Promise<Uint8Array> {
+		return this.open(v, blob, `avs-chunk\n${this.vaultId}\n${fileId}\n${version}\n${index}\n${count}`);
+	}
 }
 
 // ---------- wrapping a vault key for one recipient ----------
@@ -394,7 +403,7 @@ export async function signRequest(
 	priv: CryptoKey,
 	method: string,
 	pathWithQuery: string,
-	body: string,
+	body: string | Uint8Array,
 ): Promise<{ ts: string; nonce: string; sig: string }> {
 	const ts = String(Date.now());
 	const nonce = hex(randomBytes(16));

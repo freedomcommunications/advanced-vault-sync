@@ -20,7 +20,11 @@ interface Settings {
 	paused: boolean;
 	autoUpdate: boolean;
 	updateRepo: string;
+	settingsRev: number;
 }
+
+/** Computers stream big files piece by piece; phones hold a file in memory, so they get a lower default. */
+const DEFAULT_MAX_MB = () => (Platform.isMobile ? 200 : 5120);
 
 const DEFAULTS: Settings = {
 	serverUrl: "",
@@ -32,10 +36,11 @@ const DEFAULTS: Settings = {
 	syncSnippets: false,
 	syncPlugins: false,
 	excluded: "",
-	maxFileMB: 100,
+	maxFileMB: 0,
 	paused: false,
 	autoUpdate: true,
 	updateRepo: "freedomcommunications/advanced-vault-sync",
+	settingsRev: 0,
 };
 
 interface StoredDevice {
@@ -60,7 +65,38 @@ const http: HttpFn = async (req) => {
 };
 
 class ObsidianFS implements VaultFS {
-	constructor(private app: App, private skipDir: (dir: string) => boolean) {}
+	private node: any = null; // Node's fs on computers, for reading and writing big files in pieces
+	private base = "";
+	private cache: { path: string; data: Uint8Array } | null = null;
+
+	constructor(
+		private app: App,
+		private skipDir: (dir: string) => boolean,
+		private tmpDir: string,
+	) {
+		const a: any = app.vault.adapter;
+		if (Platform.isDesktopApp && typeof a.getBasePath === "function") {
+			try {
+				this.node = (window as any).require("fs");
+				this.base = a.getBasePath();
+			} catch {
+				this.node = null;
+			}
+		}
+	}
+
+	private full(path: string) {
+		return `${this.base}/${path}`;
+	}
+
+	private async mkdirs(path: string) {
+		const a = this.app.vault.adapter;
+		const parts = path.split("/");
+		for (let i = 1; i < parts.length; i++) {
+			const dir = parts.slice(0, i).join("/");
+			if (!(await a.exists(dir))) await a.mkdir(dir);
+		}
+	}
 
 	async list(): Promise<string[]> {
 		const out: string[] = [];
@@ -88,18 +124,88 @@ class ObsidianFS implements VaultFS {
 	}
 
 	async write(path: string, data: Uint8Array) {
-		const a = this.app.vault.adapter;
-		const parts = path.split("/");
-		for (let i = 1; i < parts.length; i++) {
-			const dir = parts.slice(0, i).join("/");
-			if (!(await a.exists(dir))) await a.mkdir(dir);
-		}
-		await a.writeBinary(path, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+		this.cache = null;
+		await this.mkdirs(path);
+		await this.app.vault.adapter.writeBinary(path, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
 	}
 
 	async trash(path: string) {
+		this.cache = null;
 		const a = this.app.vault.adapter;
 		if (await a.exists(path)) await a.trashLocal(path);
+	}
+
+	async readRange(path: string, start: number, length: number): Promise<Uint8Array> {
+		if (this.node) {
+			const fh = await this.node.promises.open(this.full(path), "r");
+			try {
+				const buf = new Uint8Array(length);
+				const { bytesRead } = await fh.read(buf, 0, length, start);
+				return buf.subarray(0, bytesRead);
+			} finally {
+				await fh.close();
+			}
+		}
+		// phones: read the file once and hand out pieces (phones keep a lower size limit)
+		if (this.cache?.path !== path) this.cache = { path, data: await this.read(path) };
+		return this.cache.data.slice(start, start + length);
+	}
+
+	async openWriter(path: string) {
+		await this.mkdirs(path);
+		if (this.node) {
+			const fs = this.node;
+			const full = this.full(path);
+			const fh = await fs.promises.open(full, "w");
+			return {
+				write: async (d: Uint8Array) => {
+					await fh.write(d);
+				},
+				close: async () => {
+					await fh.close();
+				},
+				abort: async () => {
+					await fh.close().catch(() => {});
+					await fs.promises.rm(full, { force: true });
+				},
+			};
+		}
+		const parts: Uint8Array[] = [];
+		return {
+			write: async (d: Uint8Array) => {
+				parts.push(d.slice());
+			},
+			close: async () => {
+				const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+				let o = 0;
+				for (const p of parts) {
+					all.set(p, o);
+					o += p.length;
+				}
+				await this.write(path, all);
+			},
+			abort: async () => {
+				parts.length = 0;
+			},
+		};
+	}
+
+	async rename(from: string, to: string) {
+		this.cache = null;
+		const a = this.app.vault.adapter;
+		await this.mkdirs(to);
+		if (await a.exists(to)) await a.remove(to);
+		await a.rename(from, to);
+	}
+
+	async remove(path: string) {
+		this.cache = null;
+		const a = this.app.vault.adapter;
+		if (await a.exists(path)) await a.remove(path);
+	}
+
+	tmpPath(name: string) {
+		return `${this.tmpDir}/${name}`;
 	}
 }
 
@@ -227,6 +333,13 @@ export default class AdvancedVaultSync extends Plugin {
 
 	async loadSettings() {
 		this.settings = Object.assign({}, DEFAULTS, await this.loadData());
+		if (!this.settings.maxFileMB) this.settings.maxFileMB = DEFAULT_MAX_MB();
+		if (this.settings.settingsRev < 1) {
+			// big files go in pieces now: lift the old 100 MB default
+			if (this.settings.maxFileMB === 100) this.settings.maxFileMB = DEFAULT_MAX_MB();
+			this.settings.settingsRev = 1;
+			await this.saveSettings();
+		}
 	}
 
 	async saveSettings() {
@@ -326,7 +439,8 @@ export default class AdvancedVaultSync extends Plugin {
 			ecdhPub: d.ecdhPub,
 			approvalSig: d.approvalSig,
 		};
-		return new SyncEngine(this.api, this.kv, new ObsidianFS(this.app, this.skipDir), info, this.settings.vaultId, this.syncOptions, {
+		const tmpDir = `${this.app.vault.configDir}/plugins/${this.manifest.id}/tmp`;
+		return new SyncEngine(this.api, this.kv, new ObsidianFS(this.app, this.skipDir, tmpDir), info, this.settings.vaultId, this.syncOptions, {
 			notice: (m) => new Notice(`Vault Sync: ${m}`, 8000),
 			status: (s) => this.setStatus(s),
 			log: (m) => this.log(m),
@@ -802,7 +916,11 @@ class SettingsTab extends PluginSettingTab {
 			);
 		new Setting(el)
 			.setName("Largest file to sync (MB)")
-			.setDesc("The server has its own limit too.")
+			.setDesc(
+				Platform.isMobile
+					? "Bigger files are skipped on this phone. Phones hold a whole file in memory, so keep this modest (default 200). The server has its own limit too."
+					: "Default 5120 (5 GB). Big files are sent in 8 MB pieces. The server has its own limit too.",
+			)
 			.addText((t) =>
 				t.setValue(String(p.settings.maxFileMB)).onChange(async (v) => {
 					const n = parseInt(v);
@@ -986,7 +1104,7 @@ class HistoryModal extends Modal {
 					.setName(`${new Date(e.time).toLocaleString()} — v${e.version}`)
 					.setDesc(`${e.deleted ? "Deleted" : `${e.size} bytes`} · ${h.devices[e.device_id] ?? "unknown device"}`);
 				if (e.deleted) continue;
-				row.addButton((b) =>
+				if (!e.chunks && e.size < 2_000_000) row.addButton((b) =>
 					b.setButtonText("Preview").onClick(async () => {
 						const data = await eng.readVersion(e);
 						preview.setText(fromUtf8(data.slice(0, 20000)));

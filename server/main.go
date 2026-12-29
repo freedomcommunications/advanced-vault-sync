@@ -149,6 +149,7 @@ func (s *Server) routes() *http.ServeMux {
 	m.HandleFunc("GET /api/v1/vaults/{id}/changes", s.apiChanges)
 	m.HandleFunc("GET /api/v1/vaults/{id}/wait", s.apiWait)
 	m.HandleFunc("PUT /api/v1/vaults/{id}/files/{file}", s.apiPut)
+	m.HandleFunc("PUT /api/v1/vaults/{id}/chunks/{hash}", s.apiPutChunk)
 	m.HandleFunc("GET /api/v1/vaults/{id}/files/{file}/history", s.apiHistory)
 	m.HandleFunc("GET /api/v1/vaults/{id}/deleted", s.apiDeleted)
 	m.HandleFunc("GET /api/v1/vaults/{id}/blobs/{hash}", s.apiBlob)

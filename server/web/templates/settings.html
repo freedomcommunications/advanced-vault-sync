@@ -4,7 +4,7 @@
 <form method="post" action="/settings" class="stack">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Keep version history for (days)<input name="retention_days" type="number" min="1" max="3650" value="{{.D.S.RetentionDays}}"></label>
-  <label>Largest file allowed (MB)<input name="max_file_mb" type="number" min="1" max="2048" value="{{.D.S.MaxFileMB}}"></label>
+  <label>Largest file allowed (MB)<input name="max_file_mb" type="number" min="1" max="102400" value="{{.D.S.MaxFileMB}}"></label>
   <label>Revoke devices not seen for (days, 0 = never)<input name="inactivity_days" type="number" min="0" max="3650" value="{{.D.S.InactivityDays}}"></label>
   <label>GitHub repo for updates<input name="github_repo" value="{{.D.S.GitHubRepo}}" placeholder="owner/name"></label>
   <label>GitHub token (needed for a private repo; read-only "Contents" access is enough)

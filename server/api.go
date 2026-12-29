@@ -99,10 +99,15 @@ func sha256hex(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+// chunkMax is the largest encrypted piece of a big file (8 MiB of data + nonce and tag).
+const chunkMax = 8*1024*1024 + 1024
+
+// smallMax is the largest file sent in one piece. Bigger files come in chunks.
+// It stays at 100 MB so older plugin versions keep working.
+const smallMax = 100 * 1024 * 1024
+
 func (s *Server) maxBody() int64 {
-	var mb int
-	s.st.View(func(st *State) { mb = st.Settings.MaxFileMB })
-	return int64(mb)*1024*1024*4/3 + 2*1024*1024
+	return smallMax*4/3 + 2*1024*1024
 }
 
 // deviceAuth checks a signed device request. Pending devices pass only if allowPending.
@@ -727,6 +732,7 @@ type putReq struct {
 	Deleted     bool   `json:"deleted"`
 	EncPath     string `json:"enc_path"`
 	Blob        string `json:"blob"`
+	Chunks      string `json:"chunks"` // big files: JSON list of pieces already uploaded; Hash = its SHA-256
 	Sig         string `json:"sig"`
 }
 
@@ -775,16 +781,44 @@ func (s *Server) apiPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var blob []byte
-	if !req.Deleted {
+	var size int64
+	var mb int
+	s.st.View(func(st *State) { mb = st.Settings.MaxFileMB })
+	limit := int64(mb) * 1024 * 1024
+	if !req.Deleted && req.Chunks != "" {
+		// a big file: its pieces were uploaded first, this names them in order
+		if req.Blob != "" || sha256hex([]byte(req.Chunks)) != req.Hash {
+			apiErr(w, 400, "chunk list doesn't match its hash")
+			return
+		}
+		var refs []ChunkRef
+		if err := json.Unmarshal([]byte(req.Chunks), &refs); err != nil || len(refs) == 0 || len(refs) > 1<<20 {
+			apiErr(w, 400, "bad chunk list")
+			return
+		}
+		for _, ref := range refs {
+			if !hex64.MatchString(ref.H) || ref.S <= 0 || ref.S > chunkMax {
+				apiErr(w, 400, "bad chunk list")
+				return
+			}
+			if fi, err := os.Stat(s.blobPath(id, ref.H)); err != nil || fi.Size() != ref.S {
+				apiErr(w, 400, "a piece of this file wasn't uploaded")
+				return
+			}
+			size += ref.S
+		}
+		if size > limit+int64(len(refs))*64 {
+			apiErr(w, 413, fmt.Sprintf("file is over the %d MB limit", mb))
+			return
+		}
+	} else if !req.Deleted {
 		var err error
 		blob, err = b64.DecodeString(req.Blob)
 		if err != nil {
 			apiErr(w, 400, "bad blob")
 			return
 		}
-		var mb int
-		s.st.View(func(st *State) { mb = st.Settings.MaxFileMB })
-		if len(blob) > mb*1024*1024+64 {
+		if int64(len(blob)) > min(limit, smallMax)+64 {
 			apiErr(w, 413, fmt.Sprintf("file is over the %d MB limit", mb))
 			return
 		}
@@ -792,7 +826,8 @@ func (s *Server) apiPut(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, 400, "hash doesn't match blob")
 			return
 		}
-	} else if req.Hash != "" {
+		size = int64(len(blob))
+	} else if req.Hash != "" || req.Chunks != "" {
 		apiErr(w, 400, "a delete carries no hash")
 		return
 	}
@@ -802,7 +837,7 @@ func (s *Server) apiPut(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 400, "bad change signature")
 		return
 	}
-	if !req.Deleted {
+	if !req.Deleted && req.Chunks == "" {
 		p := s.blobPath(id, req.Hash)
 		if _, err := os.Stat(p); err != nil {
 			os.MkdirAll(filepath.Dir(p), 0o700)
@@ -817,8 +852,8 @@ func (s *Server) apiPut(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	c := &Change{FileID: fileID, Version: version, Hash: req.Hash, Size: int64(len(blob)), Deleted: req.Deleted,
-		KeyVersion: req.KeyVersion, DeviceID: dev.ID, EncPath: req.EncPath, Sig: req.Sig}
+	c := &Change{FileID: fileID, Version: version, Hash: req.Hash, Size: size, Deleted: req.Deleted,
+		KeyVersion: req.KeyVersion, DeviceID: dev.ID, EncPath: req.EncPath, Chunks: req.Chunks, Sig: req.Sig}
 	stored, head, err := s.st.AppendChange(id, c, req.BaseVersion)
 	if errors.Is(err, ErrConflict) {
 		writeJSON(w, 409, map[string]any{"error": "conflict", "head": head})
@@ -934,4 +969,53 @@ func (s *Server) apiPluginFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(b)
+}
+
+// apiPutChunk stores one encrypted piece of a big file. The body is the raw
+// bytes; the address names their SHA-256.
+func (s *Server) apiPutChunk(w http.ResponseWriter, r *http.Request) {
+	dev, body, ok := s.deviceAuth(w, r, false)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	hash := r.PathValue("hash")
+	if !hex64.MatchString(hash) {
+		apiErr(w, 400, "bad hash")
+		return
+	}
+	_, mode, ok := s.vaultFor(w, dev, id, true)
+	if !ok {
+		return
+	}
+	if mode != "rw" {
+		apiErr(w, 403, "read-only access")
+		return
+	}
+	if len(body) == 0 || len(body) > chunkMax {
+		apiErr(w, 413, "chunk too big")
+		return
+	}
+	if sha256hex(body) != hash {
+		apiErr(w, 400, "chunk doesn't match its hash")
+		return
+	}
+	p := s.blobPath(id, hash)
+	if _, err := os.Stat(p); err == nil {
+		now := time.Now()
+		os.Chtimes(p, now, now) // keep it from being swept before the file is committed
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	tmp := p + ".tmp" + randToken(4)
+	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		apiErr(w, 500, "storage error")
+		return
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		apiErr(w, 500, "storage error")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
